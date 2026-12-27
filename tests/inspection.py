@@ -188,7 +188,7 @@ print("PASS Ethernet count, link speeds, bond membership, extra port and missing
 readme = (folder.parent / "README.md").read_text()
 card = (folder.parent / "Strix-Controls.html").read_text()
 commands = re.findall(r"<code>(sudo strix-[^<]+)</code><button ", card)
-assert sorted(commands) == sorted(set(re.findall(r"`(sudo strix-(?:network|tailnet) [a-z ]+)`", readme)))
+assert sorted(commands) == sorted(set(re.findall(r"`(sudo strix-(?:network-bond|tailnet) [a-z ]+)`", readme)))
 assert len(commands) == card.count("<button ") == 8
 assert "default-src 'none'" in card and "connect-src 'none'" in card
 print("PASS offline Ethernet and Tailscale copy buttons match all eight commands")

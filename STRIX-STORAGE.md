@@ -107,8 +107,9 @@ workstation. There is no wipe option for the data drive. The registered
 system drive still requires confirmation. In reuse mode a missing or
 wrong data drive stops normal startup. Keep the live USB available for
 recovery. The Strix installer does not import an old password hash, Wi-Fi keys or
-VPN identity. [Strix networking](STRIX.md#tailscale) starts as a single
-private node. The new OS requires fresh Tailscale enrollment.
+VPN identity. A reset requires fresh [Tailscale enrollment](STRIX.md#tailscale).
+This enables managed SSH and advertises the new node as an exit. Recheck
+the SSH policy and exit approval. The home subnet stays private.
 
 **Routine update or rollback** keeps the installation and state. Use
 [bootc management](STRIX.md#updates-and-rollback). Stop or migrate

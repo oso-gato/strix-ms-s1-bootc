@@ -51,7 +51,7 @@ and exchanged packets. Staging the return to independent Ethernet kept
 the active link working. With the switch back in standalone mode, one
 port obtained a DHCP lease and passed traffic.
 
-The [direct disk test](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52127127828/job/161185165001)
+Before the change to automatic SSH and exit enrollment, the [direct disk test](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52127127828/job/161185165001)
 started with no bond, exit advertisement, subnet advertisement or managed
 SSH. A peer authenticated with the operator key. The test SSH policy then
 accepted `core` without a key and refused `root`. Turning it off restored

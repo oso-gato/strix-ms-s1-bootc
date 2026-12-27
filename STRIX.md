@@ -193,16 +193,19 @@ to build the agent and complete the account approvals.
 Find the wired DHCP address and verify the SSH host fingerprint at
 Strix's console. Connect with `ssh core@STRIX_LAN_IP`. On a normal
 interactive login, press Enter for the Tailscale browser link or paste a
-one-time auth key at the hidden prompt. Type `skip` to defer. The native
-daemon is already in this image. The next prompt offers Codex device
+one-time auth key at the hidden prompt. Type `skip` to defer. Initial
+enrollment automatically enables [managed SSH and exit advertising](#tailscale).
+Keep the LAN connection open while you verify private access from a second
+terminal. The next prompt offers Codex device
 authorization. Approve the code in your browser. If needed, enable device
 code authorization in ChatGPT security settings.
 
 The host creates or restores `main` for operations and `reviews` for
 validation. A disconnected login resumes on the next normal connection or
 with `host-setup`. Confirm private SSH over Tailscale before relying on it.
-For Cockpit, set a local password
-with `sudo passwd core` and forward the loopback port over SSH. Do not
+
+Cockpit has a separate login. To use it, set a local password with
+`sudo passwd core` and forward the loopback port over SSH. Do not
 expose 9090 on the LAN or internet. On the Mac, keep this tunnel open
 and use `http://127.0.0.1:9090` in the local browser. Confirm the SSH host
 key before signing in. If managed SSH disallows forwarding, use the
@@ -237,64 +240,101 @@ or 10 Gb/s with a compatible switch and cable. See the kernel's
 Both ports work independently by default. **Start with one cable and DHCP.**
 A standard 1 or 2.5 GbE switch port works. Leave its LACP setting off.
 
-On this candidate, run `sudo strix-network status` for detected adapters,
+On this candidate, run `sudo strix-network-bond status` for detected adapters,
 negotiated speeds, any active bond and the mode staged for next boot.
-Use one command at the local console. The [helper](coreos/strix-network)
+Use one command at the local console. The [helper](coreos/strix-network-bond)
 selects exactly two RTL8127 ports driven by r8169 and leaves unrelated
 profiles alone. It refuses an ambiguous pair or edited Strix files.
 
 | Next boot | Command | Switch setup before reboot |
 |---|---|---|
-| Ordinary Ethernet | `sudo strix-network off` | Remove the LACP group. Leave one cable on the port printed by the command |
-| Two-port bond | `sudo strix-network on` | Put both switch ports into one dynamic 802.3ad LACP group and attach both cables |
+| Ordinary Ethernet | `sudo strix-network-bond off` | Remove the LACP group. Leave one cable on the port printed by the command |
+| Two-port bond | `sudo strix-network-bond on` | Put both switch ports into one dynamic 802.3ad LACP group and attach both cables |
 
 Staging makes no live changes. Restart from the console once the switch
 matches. Check status again. Off uses the sole linked port if one is up,
 otherwise the first port in name order, and leaves the second profile
 inactive. A fresh install without `--lacp` lets NetworkManager use either
 socket. External profiles can still activate. For explicit selection,
-`sudo strix-network dhcp PORT1 PORT2` selects PORT1. A single TCP flow
+`sudo strix-network-bond dhcp PORT1 PORT2` selects PORT1. A single TCP flow
 normally uses one link even with bonding.
 
 ## Tailscale
 
-The default is a member of your tailnet. OpenSSH uses the selected SSH key
-over the private address. Confirm `ssh core@TAILSCALE_IP`. The tailnet
-policy must permit your device to reach TCP 22. No subnet advertisement,
-Wi-Fi preference, routing-table timer, exit node or Tailscale SSH is
-configured at enrollment. The separate guest NAT network belongs to libvirt.
+The first successful enrollment sets **managed SSH on** and **exit
+advertising on**. It enables forwarding and offers the IPv4 and IPv6
+default routes. It advertises no home subnet and creates no custom
+routing table or Wi-Fi preference. Libvirt's private guest NAT is separate.
 
-| Optional change | Enable | Disable |
+### Sign in from your Mac or iPad
+
+1. Keep the first key-based LAN session open. In the Tailscale policy,
+   allow your trusted device or identity to reach Strix on TCP 22 and
+   allow your identity to sign in as the local user `core`. This account
+   has administrator privileges. Limit the [SSH rule](https://tailscale.com/kb/1193/tailscale-ssh)
+   to the intended operator and machine. The installer cannot grant
+   access or edit your tailnet policy.
+2. Connect Tailscale on the Mac or iPad. In Ghostty, use `ssh core@strix`
+   if MagicDNS resolves Strix. In Prompt 3, enter the Tailscale IPv4
+   address shown at enrollment, port `22` and user `core`. The IP also
+   works from Ghostty with `ssh core@TAILSCALE_IP`. You can use SSH
+   without routing your internet traffic through Strix.
+3. Tailscale checks your identity and device. No Strix password or SSH
+   private key is required on this path. A policy using `check` can
+   require browser reauthentication. Confirm the server fingerprint
+   before trusting it. Test `id -un` and `codex-box sessions`. If access
+   fails, use your trusted LAN connection to review the policy and
+   `sudo strix-tailnet status`.
+
+Your original SSH key remains necessary for the initial LAN setup and
+useful for recovery at `core@STRIX_LAN_IP`. Tailscale SSH handles only
+connections to the tailnet address. Switching authentication modes can
+disconnect a session or present a different server key. Verify changes
+locally before accepting them. Keep an independent LAN or console session
+open while switching.
+
+### Use Strix for internet access
+
+Approve Strix as an [exit node](https://tailscale.com/kb/1103/exit-nodes)
+in Tailscale unless an auto-approver already covers it. Allow the intended
+clients internet access in your policy and select Strix in Tailscale on
+each device that should use it. The computer offers the service by default.
+It cannot select itself on clients.
+
+### Change a setting
+
+| Setting | Enable | Disable |
 |---|---|---|
+| Managed SSH | `sudo strix-tailnet ssh on` | `sudo strix-tailnet ssh off` |
 | Offer internet egress | `sudo strix-tailnet exit on` | `sudo strix-tailnet exit off` |
-| Use Tailscale SSH authentication | `sudo strix-tailnet ssh on` | `sudo strix-tailnet ssh off` |
 
-Use `sudo strix-tailnet status` to see local settings. An exit node
-requires kernel forwarding. The helper enables a small service for that
-purpose and asks Tailscale to advertise the two default routes. It refuses
-to combine this with existing subnet advertisements or another exit node.
-Approve the exit in the Tailscale admin console unless an auto-approver
-already covers it. Permit the desired clients internet access in the
-tailnet policy and select Strix on each participating client. Disabling
-withdraws the advertisement immediately. Reboot for ordinary forwarding
-defaults because libvirt and Podman may still need forwarding. See
-[Tailscale exit nodes](https://tailscale.com/kb/1103/exit-nodes).
+The settings are independent. Check local preferences with `sudo strix-tailnet status`.
+Disabling the exit immediately withdraws the offer. Restart for ordinary
+forwarding defaults because libvirt or Podman may need forwarding too.
+The helper refuses to add an exit while Strix uses another exit node or
+advertises a subnet.
 
-Tailscale SSH replaces OpenSSH authentication **on the tailnet address**
-and can disconnect a session. Configure a narrow [SSH policy](https://tailscale.com/kb/1193/tailscale-ssh)
-for the intended identity and the local `core` account first. That account
-has administrator access. Keep a local console or verified LAN session
-open and test another connection. Never accept an unexpected host key
-change without verifying its source. Ordinary LAN OpenSSH stays separate.
-No Tailscale API key or tailnet policy is stored on the USB.
+Routine logins, reboots and image upgrades preserve manual choices.
+An installation that already completed enrollment keeps its existing
+access settings. Use the enable commands above to opt in on such a host.
+A full reset of the OS disk creates a new node and applies both defaults
+again. Recheck policy and exit approval. No Tailscale API key or tailnet
+policy is stored on the USB.
 
 ## Virtual machines
 
-On Strix, Cockpit calls libvirt, which starts QEMU with KVM acceleration.
-Libvirt manages VM definitions, virtual networks and storage pools. QEMU
-supplies the guest's virtual devices. KVM lets QEMU run guest instructions
-directly on the AMD CPU using SVM. Software CPU emulation also works but is
-slower. Keep all three for this host.
+When you click **Create VM**, Cockpit asks libvirt to save the definition.
+When you start the VM, libvirt starts QEMU, which creates the running
+machine. QEMU sets up guest RAM, firmware, disks, the network adapter
+and other virtual devices. It opens `/dev/kvm` and asks Linux to create
+the kernel VM and virtual CPU objects.
+
+AMD's SVM instructions provide the hardware capability. KVM is the kernel
+interface that uses those instructions to run guest code directly on the
+processor. QEMU can also emulate a CPU in software, with lower performance.
+Libvirt manages lifecycle, networks and storage. Cockpit is the interface
+you use to manage them. See the [KVM API](https://docs.kernel.org/virt/kvm/api.html)
+and [QEMU system emulation](https://www.qemu.org/docs/master/system/introduction.html).
 
 | Item | When you need it |
 |---|---|

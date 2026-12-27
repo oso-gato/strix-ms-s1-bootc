@@ -87,40 +87,40 @@ footer p{margin:5px 0}
 <p class="banner"><strong>Use after installing the signed Strix release.</strong> This offline page copies one command at a time. It has no connection to the host. Check the current state in your terminal. The commands are for Strix only.</p>
 <noscript><p>Select the command text manually to copy it.</p></noscript>
 <section aria-labelledby="ethernet">
- <div class="between"><h2 id="ethernet"><span class="index">01</span>Ethernet bonding</h2><div class="cmd"><code>sudo strix-network status</code><button type="button" hidden aria-label="Copy sudo strix-network status">Copy</button></div></div>
+ <div class="between"><h2 id="ethernet"><span class="index">01</span>Ethernet bonding</h2><div class="cmd"><code>sudo strix-network-bond status</code><button type="button" hidden aria-label="Copy sudo strix-network-bond status">Copy</button></div></div>
  <p class="description"><strong>Bonding defaults to off.</strong> Work at the local console. Each change is staged for the next boot, leaving the current connection in place.</p>
  <div class="grid">
   <div class="choice">
    <h3>Enable two-port LACP</h3>
    <p>Run this command, put both switch ports in the same dynamic 802.3ad group, connect both cables and restart locally.</p>
-   <div class="cmd"><code>sudo strix-network on</code><button type="button" hidden aria-label="Copy sudo strix-network on">Copy</button></div>
+   <div class="cmd"><code>sudo strix-network-bond on</code><button type="button" hidden aria-label="Copy sudo strix-network-bond on">Copy</button></div>
   </div>
   <div class="choice">
    <h3>Return to ordinary Ethernet</h3>
    <p>Run this command and note the selected port. Remove the switch group, leave one cable on the named port and restart locally.</p>
-   <div class="cmd"><code>sudo strix-network off</code><button type="button" hidden aria-label="Copy sudo strix-network off">Copy</button></div>
+   <div class="cmd"><code>sudo strix-network-bond off</code><button type="button" hidden aria-label="Copy sudo strix-network-bond off">Copy</button></div>
   </div>
  </div>
  <p class="note">Check status after restart. If your switch still has an old LACP group, use a standalone port for initial setup.</p>
 </section>
 <section aria-labelledby="tailnet">
  <div class="between"><h2 id="tailnet"><span class="index">02</span>Tailscale</h2><div class="cmd"><code>sudo strix-tailnet status</code><button type="button" hidden aria-label="Copy sudo strix-tailnet status">Copy</button></div></div>
- <p class="description">After enrollment, use your SSH key with <code>ssh core@TAILSCALE_IP</code>. The normal setup advertises no home subnet. Both options below are independent and default to off.</p>
+ <p class="description"><strong>Both settings start on.</strong> Later logins and restarts keep your choices. The two controls work independently. No home subnet is advertised.</p>
  <div class="grid">
   <div class="choice">
-   <h3>Use Tailscale SSH</h3>
-   <p>First allow TCP 22 and the intended identity to sign in as <code>core</code> in the tailnet SSH policy. Keep a LAN session or local console open. This takes effect on the private address immediately.</p>
+   <h3>Managed SSH</h3>
+   <p>Allow TCP 22 and your identity to sign in as <code>core</code>. Connect Tailscale on your Mac or iPad, then use <code>ssh core@strix</code> with MagicDNS or the Tailscale IP. Your policy may request a browser check.</p>
    <div class="cmd"><code>sudo strix-tailnet ssh on</code><button type="button" hidden aria-label="Copy sudo strix-tailnet ssh on">Copy</button></div>
    <div class="cmd"><code>sudo strix-tailnet ssh off</code><button type="button" hidden aria-label="Copy sudo strix-tailnet ssh off">Copy</button></div>
   </div>
   <div class="choice">
    <h3>Offer an exit node</h3>
-   <p>After enabling, approve Strix in the Tailscale admin console, permit internet access and select it on each client. Disabling withdraws the offer. Restart to restore normal forwarding settings.</p>
+   <p>Approve Strix in Tailscale, allow internet access and select it on each client that should use the exit. Turning it off withdraws the offer immediately. Restart to restore normal forwarding settings.</p>
    <div class="cmd"><code>sudo strix-tailnet exit on</code><button type="button" hidden aria-label="Copy sudo strix-tailnet exit on">Copy</button></div>
    <div class="cmd"><code>sudo strix-tailnet exit off</code><button type="button" hidden aria-label="Copy sudo strix-tailnet exit off">Copy</button></div>
   </div>
  </div>
- <p class="note">Test a second SSH connection before disconnecting the first. Verify changed host keys locally. The <code>core</code> account has administrator access.</p>
+ <p class="note">Managed SSH uses your tailnet identity without a server password or personal SSH key. Keep LAN key access open when changing SSH. Verify host keys locally. The <code>core</code> account has administrator access.</p>
 </section>
 <footer>
  <p><strong>Recovery reminder</strong> &nbsp;The 2 TB SSD holds CoreOS. The four retained XFS volumes on the 4 TB SSD hold home, system containers, VMs and logs when installed with <code>--reuse-data</code>. A backup is still essential.</p>
