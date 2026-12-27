@@ -1,0 +1,82 @@
+#!/usr/bin/bash
+# Optional nested VM check, never a physical-machine command.
+set -Eeuo pipefail
+[[ $# == 0 && $EUID == 0 && $(hostname) == strix && -e /run/ostree-booted &&
+   $(getenforce) == Enforcing && $(systemd-detect-virt --vm) == kvm &&
+   $(cat /sys/block/vda/serial) == FCOS_CI_ONLY && -c /dev/kvm ]]
+name=strix-stock-guest
+dir=/var/lib/libvirt/images
+disk=$dir/$name.qcow2
+serial=/var/log/libvirt/qemu/$name-serial.log
+v() { virsh -c qemu:///system "$@"; }
+[[ -s $disk && ! -L $disk && ! -e /etc/libvirt/qemu/$name.xml ]]
+trap 'echo "Nested KVM test failed at line $LINENO"; v domstate "$name" || :; tail -30 "$serial" || :; tail -20 "/var/log/libvirt/qemu/$name.log" || :; journalctl -b -g "avc:.*denied" --no-pager -n 6 || :' ERR
+qemu-img check -q "$disk"
+qemu-img resize -q -f qcow2 "$disk" 20G
+v net-info default
+if ! v net-list --name | grep -Fx default; then v net-start default; fi
+v net-dumpxml default | grep -F "forward mode='nat'"
+# A normal Fedora disk boots through the guest's EFI bootloader.
+# There is no -kernel shortcut and no OpenSSH key or login in this VM.
+cat >/run/probe.service <<'UNIT'
+[Unit]
+Description=Validate the guest devices on a stock boot
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+StandardOutput=tty
+StandardError=inherit
+TTYPath=/dev/ttyS0
+ExecStart=/usr/bin/bash -ec 'echo STRIX-GUEST-START; cat /proc/sys/kernel/random/boot_id; uname -r; test -e /run/ostree-booted; test -d /sys/firmware/efi; getenforce | grep -Fx Enforcing; test -c /dev/tpmrm0; grep -x 2 /sys/class/tpm/tpm0/tpm_version_major; ip -4 route show default | grep "default via"; echo STRIX-GUEST-READY "$(cat /proc/sys/kernel/random/boot_id)" "$(uname -r)"'
+[Install]
+WantedBy=multi-user.target
+UNIT
+jq -n --rawfile unit /run/probe.service \
+    '{ignition:{version:"3.5.0"},systemd:{units:[{name:"guest-probe.service",contents:$unit,enabled:true}]}}' >"$dir/$name.ign"
+restorecon "$disk" "$dir/$name.ign"
+cat >/run/probe.xml <<EOF
+<domain type="kvm">
+  <name>$name</name>
+  <memory unit="MiB">4096</memory><vcpu>2</vcpu>
+  <cpu mode="host-model"/>
+  <sysinfo type="fwcfg"><entry name="opt/com.coreos/config" file="$dir/$name.ign"/></sysinfo>
+  <os firmware="efi"><type arch="x86_64" machine="q35">hvm</type>
+    <firmware><feature enabled="no" name="secure-boot"/></firmware>
+    <boot dev="hd"/>
+  </os>
+  <features><acpi/><apic/></features>
+  <devices>
+    <disk type="file" device="disk"><driver name="qemu" type="qcow2"/>
+      <source file="$disk"/><target dev="vda" bus="virtio"/></disk>
+    <interface type="network"><source network="default"/><model type="virtio"/></interface>
+    <rng model="virtio"><backend model="random">/dev/urandom</backend></rng>
+    <tpm model="tpm-crb"><backend type="emulator" version="2.0"/></tpm>
+    <serial type="file"><source path="$serial" append="off"/><target port="0"/></serial>
+  </devices>
+</domain>
+EOF
+v define /run/probe.xml
+id=$(v domuuid "$name")
+previous=
+for stage in first second; do
+    rm -f -- "$serial"
+    v start "$name"
+    v qemu-monitor-command "$name" '{"execute":"query-kvm"}' | jq -e '.return.enabled == true'
+    v qemu-monitor-command "$name" '{"execute":"query-tpm"}' | jq -e '.return[0].model == "tpm-crb"'
+    for elapsed in {1..300}; do
+        if [[ -s $serial ]] && grep -aqE 'STRIX-GUEST-READY [0-9a-f-]{36} ' "$serial"; then break; fi
+        if (( elapsed % 60 == 0 )); then tail -8 "$serial" || :; fi
+        sleep 1
+    done
+    grep -aoE 'STRIX-GUEST-READY [0-9a-f-]{36} [[:alnum:]_.-]+' "$serial" > /run/report
+    cat /run/report
+    current=$(awk '{print $2}' /run/report)
+    [[ $current =~ ^[0-9a-f-]{36}$ && $current != "$previous" ]]
+    previous=$current
+    v shutdown "$name"
+    for _ in {1..60}; do if [[ $(v domstate "$name") == 'shut off' ]]; then break; fi; sleep 1; done
+    [[ $(v domstate "$name") == 'shut off' ]]
+    [[ -n $(find "/var/lib/libvirt/swtpm/$id" -name '*permall*' -type f -size +0c -print -quit) ]]
+    echo "PASS $stage full guest disk boot with KVM, UEFI, TPM 2.0, enforcing SELinux and DHCP on libvirt NAT"
+done

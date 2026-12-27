@@ -277,6 +277,14 @@ echo 'PASS second cold boot without Ignition input, existing keys and native pri
 if [[ ${STRIX_TEST_HANDOFF:-} == 1 ]]; then
     ssh_lab 'bash handoff/check-handoff run' </dev/null
 fi
+if [[ ${STRIX_TEST_UEFI_GUEST:-} == 1 ]]; then
+    # The Fedora-verified disk was already downloaded to build the RAW.
+    # Only a copy in the isolated guest is ever booted under libvirt.
+    ssh_lab 'set -e; test "$(cat /sys/block/vda/serial)" = FCOS_CI_ONLY; test "$(hostname)" = strix
+        sudo install -d -m755 /var/lib/libvirt/images
+        sudo bash -c "set -C; cat >/var/lib/libvirt/images/strix-stock-guest.qcow2"' <"${stock[0]}"
+    ssh_lab sudo bash -seu <"$ci/guest-strix-tpm"
+fi
 for failure in browser-failed dev-failed network-failed radio-failed vm-failed; do
     if [[ -e $failure ]]; then echo "Refusing the candidate after $failure" >&2; exit 1; fi
 done

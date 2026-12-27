@@ -91,6 +91,7 @@ jobs:
       - run: sudo ci/build "strix" "$GITHUB_RUN_NUMBER" "$GITHUB_SHA"
       - name: Boot Strix and run first-boot checks
         env:
+          STRIX_TEST_UEFI_GUEST: "1"
           STRIX_CI_ENVIRONMENT: ${{ runner.environment }}
           STRIX_RAW_ARCHIVE: ${{ runner.temp }}/fedora-strix.oci.tar
           STRIX_TESTCONTROL: ${{ runner.temp }}/testnet/testcontrol
