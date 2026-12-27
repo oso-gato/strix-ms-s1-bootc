@@ -21,22 +21,22 @@ import (
 // Exiting the process closes all sockets.
 type lab struct{ *testing.T }
 
-func (*lab) Cleanup(func()) {}
-func (*lab) Helper()        {}
-func (*lab) Name() string   { return "strix lab" }
-func (*lab) Fatal(a ...any) { log.Fatal(a...) }
+func (*lab) Cleanup(func())            {}
+func (*lab) Helper()                   {}
+func (*lab) Name() string              { return "strix lab" }
+func (*lab) Fatal(a ...any)            { log.Fatal(a...) }
 func (*lab) Fatalf(f string, a ...any) { log.Fatalf(f, a...) }
-func (*lab) Logf(f string, a ...any) { log.Printf(f, a...) }
+func (*lab) Logf(f string, a ...any)   { log.Printf(f, a...) }
 
 func main() {
 	const bind = "127.0.0.1:9911"
 	control := &testcontrol.Server{
-		DERPMap: integration.RunDERPAndSTUN(new(lab), logger.Discard, "127.0.0.1"),
+		DERPMap:         integration.RunDERPAndSTUN(new(lab), logger.Discard, "127.0.0.1"),
 		ExplicitBaseURL: "http://" + bind,
 		SSHPolicy: &tailcfg.SSHPolicy{Rules: []*tailcfg.SSHRule{{
-			Principals: []*tailcfg.SSHPrincipal{{Any:true}},
-			SSHUsers: map[string]string{"core":"core"},
-			Action: &tailcfg.SSHAction{Accept:true, AllowLocalPortForwarding:true},
+			Principals: []*tailcfg.SSHPrincipal{{Any: true}},
+			SSHUsers:   map[string]string{"core": "core"},
+			Action:     &tailcfg.SSHAction{Accept: true, AllowLocalPortForwarding: true},
 		}}},
 	}
 	go watchRoutes(control)
@@ -50,18 +50,20 @@ func watchRoutes(c *testcontrol.Server) {
 	v4 := netip.MustParsePrefix("0.0.0.0/0")
 	v6 := netip.MustParsePrefix("::/0")
 	approved := make(map[key.NodePublic]bool)
-	for range time.Tick(250*time.Millisecond) {
+	for range time.Tick(250 * time.Millisecond) {
 		for _, n := range c.AllNodes() {
-			if !n.Hostinfo.Valid() { continue }
+			if !n.Hostinfo.Valid() {
+				continue
+			}
 			r := n.Hostinfo.RoutableIPs().AsSlice()
-			if len(r) != 0 && (n.Hostinfo.Hostname()!="strix" || len(r)!=2 || !slices.Contains(r,v4) || !slices.Contains(r,v6)) {
+			if len(r) != 0 && (n.Hostinfo.Hostname() != "strix" || len(r) != 2 || !slices.Contains(r, v4) || !slices.Contains(r, v6)) {
 				log.Fatal("unexpected route in the test network")
 			}
 			on := len(r) != 0
 			if approved[n.Key] != on {
 				c.SetSubnetRoutes(n.Key, slices.Clone(r))
 				approved[n.Key] = on
-				log.Printf("lab exit approval %t",on)
+				log.Printf("lab exit approval %t", on)
 			}
 		}
 	}
