@@ -2,13 +2,13 @@
 
 The [Strix image workflow](../.github/workflows/images.yml) and the
 [operator tools](../coreos/strix_usb.py) belong to `oso-gato/strix-ms-s1-bootc`.
-The [test record](docs/strix-independent-20261227.json) links the revisions,
+The [test record](docs/strix-enrollment-20261227.json) links the revisions,
 job logs and selected checks. These are isolated test builds. No production
 signature was issued and no physical computer was reset.
 
 ## Strix recovery on two drives
 
-The [UEFI USB run](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52132031322/job/161200916237) booted from a personalized copy of the live
+The [UEFI USB run](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52157118223/job/161281251278) booted from a personalized copy of the live
 image. The test controller, SSH keys, VPN identities and disk serials were
 disposable. Only the workstation copy used a lab signature. The shipping
 tool refused that signature.
@@ -44,28 +44,50 @@ SELinux, OSTree and Virtual Machines all displayed live guest data.
 
 ## Network access
 
+### First enrollment and reconnects
+
+The [enrollment tests](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52157118223/job/161281251705) ran the installer prompts in a terminal
+with simulated account responses. Both the browser and hidden-key paths
+set the two defaults after the first successful login. Reauthentication
+preserved all four on/off combinations. The tests also covered deferral,
+interruption, missing state, partial settings and existing route conflicts.
+
+The [direct disk test](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52157118223/job/161281251643) used real Tailscale processes on a
+disposable network. Its control server simulated approval of the exit
+routes. After enrollment and again after a cold boot, the running Strix
+system had managed SSH and both exit routes enabled. It advertised no
+home subnet. Ethernet bonding was off. The [two-disk test](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52157118223/job/161281251278)
+also checked the defaults on a replacement OS disk with retained data.
+
+- A separate node connected to `core` with SSH client keys, agent and
+  passwords disabled. It opened a terminal, confirmed that the validation
+  service was active and ran Codex in the rootless box. The test policy
+  refused `root`. The client checked the saved server key after restart.
+- The peer selected Strix as an exit. An IPv4 and an IPv6 connection
+  reached isolated test servers through Strix. The destinations saw
+  the exit's addresses. Managed SSH still worked at the same time.
+- Switching off managed SSH restored ordinary OpenSSH and kept the exit
+  working. Switching off the exit kept managed SSH working. Both choices
+  stayed off after another cold boot, a normal login and a manual check
+  with `strix-join`. Key-based SSH still worked.
+
+The [macOS SSH test](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52141427117/job/161231111260) used Apple OpenSSH 10.5p1 on macOS
+26.7.3. The [temporary test script](https://github.com/oso-gato/strix-ms-s1-bootc/blob/25a5e1d116abe96f7af5ad67256b6cbcbabaf1e6/host-image/ci/verify-apple)
+ran two local Tailscale nodes on one Apple Silicon runner. It disabled
+SSH client credentials, reconnected with the pinned host key, opened
+a terminal and checked that the test policy refused `root`. This tested
+the Mac client separately from the CoreOS VM. The operator's access
+policy, exit approval, Mac, iPad and Prompt 3 remain unverified.
+See [sign-in instructions](../STRIX.md#tailscale).
+
+### Ethernet
+
 The [network test](ci/guest-strix-net) gave NetworkManager two simulated
-Ethernet ports and an isolated Linux 802.3ad switch. It staged the actual
-`on` and `off` commands. Both links joined the bond, obtained a DHCP lease
-and exchanged packets. Staging the return to independent Ethernet kept
-the active link working. With the switch back in standalone mode, one
-port obtained a DHCP lease and passed traffic.
-
-Before the change to automatic SSH and exit enrollment, the [direct disk test](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52127127828/job/161185165001)
-started with no bond, exit advertisement, subnet advertisement or managed
-SSH. A peer authenticated with the operator key. The test SSH policy then
-accepted `core` without a key and refused `root`. Turning it off restored
-the original OpenSSH key and host identity. The lab controller simulated
-approval of both default routes. A second node selected Strix and reached
-an isolated IPv4 destination through it. Withdrawing the exit removed
-both routes. A [dual-stack run](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52132384207/job/161202038677) also authenticated to an isolated IPv6
-destination. Each server saw the exit's corresponding address.
-Neither connection left the disposable network.
-
-The [combined-role test](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52131022028/job/161197672842) ran managed SSH while a separate connection
-used the exit. Both roles and forwarding settings survived a cold boot.
-Withdrawing the exit kept managed SSH working. Turning off managed SSH
-restored ordinary key access.
+Ethernet ports and an isolated Linux 802.3ad switch. It ran
+`strix-network-bond on` and `strix-network-bond off`. Both links joined
+the bond, obtained a DHCP lease and exchanged packets. Staging the return
+to independent Ethernet kept the active link working. With the switch
+back in standalone mode, one port obtained a DHCP lease and passed traffic.
 
 ## Virtual machines
 
@@ -75,31 +97,48 @@ TPM 2.0 emulator. The default libvirt network was active and set to
 autostart. Each VM kept its definition, UUID, NVRAM and disk contents.
 The TPM-backed guest kept its TPM state.
 
-The [full-disk test](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52129555805/job/161192919822) booted the verified Fedora CoreOS disk twice as
-a guest. [The probe](ci/guest-strix-tpm) checked the KVM and TPM devices
-in QEMU, two distinct guest boot IDs, UEFI, enforcing SELinux, TPM 2.0,
-a default DHCP route through libvirt and a nonempty saved TPM state.
-It used two virtual CPUs, 4 GiB RAM, q35 and the CRB interface.
-Earlier one-CPU tests using a direct kernel and a small initramfs stalled
-in firmware with either TPM interface. The successful disk test used
-the normal UEFI bootloader. Secure Boot, Windows and guest disk encryption
-were outside this test.
+The [direct boot](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52157118223/job/161281251643) and [USB run](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52157118223/job/161281251278) each checked two
+cold starts of a full Fedora CoreOS guest under libvirt. [The probe](ci/guest-strix-tpm)
+confirmed that QEMU used KVM. It checked UEFI, enforcing SELinux, TPM 2.0,
+DHCP through the libvirt NAT network and saved TPM state. It required two
+distinct boot IDs. The guest used two virtual CPUs, 4 GiB RAM, q35, host
+CPU passthrough and the TPM CRB interface.
+
+The guest reports results through a dedicated virtio channel. The test
+verifies the complete message, with a different ID on the second boot.
+It logs CPU and disk activity and allows up to twelve minutes per boot.
+There is no automatic retry or fallback to software CPU emulation.
+
+The earlier serial tests explain the channel choice. The first
+[serial log](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52140909758/job/161229406942)
+was empty on restart. Another [test guest](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52146070495/job/161245885621)
+reached the login prompt but its probe output stopped when the console
+reset. Separate serial ports [passed a direct test](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52150292187/job/161259394055).
+A [slower worker](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52150292187/job/161259394038)
+was still starting Linux when the second boot hit its time limit.
+The final guest omits emulated ISA serial ports. The Strix host console
+is unchanged. These hosted VM runs do not measure native Strix performance
+or cover Secure Boot, Windows or guest disk encryption.
 
 ## Agent installation and sessions
 
-[Offline installation checks](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52133589882/job/161205904670) covered the Fedora RPM preference,
+[Offline installation checks](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52157118223/job/161281251705) covered the Fedora RPM preference,
 official release metadata, failed DNS and connection attempts, rejected
 certificates, invalid digests and incomplete asset lists. A separate
 local check simulated an unreachable release API and validated the
 official Linux x86-64 Codex 0.180.0 archive against its SHA-256 value.
 Both roles passed the [terminal and session tests](../SESSIONS.md#reproduce-the-tests)
 in a local Linux test environment. These used real PTYs and scripted
-model responses without production credentials.
+model responses without production credentials. The host and Dev clients
+reconnected and redrew after resizing. Each Codex role passed server
+replacement and queue replay. A [separate handoff test](../tests/cycle.py)
+restarted both agents and the watcher with a reply pending. The original
+Dev thread received the failed check and a successful second result.
 
 ## Workstation and hardware limits
 
-[Apple Silicon running macOS 26.7.3](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52133302889/job/161211186443)
-and [Linux](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52133302889/job/161204985013)
+[Apple Silicon running macOS 26.7.3](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52140909758/job/161229406618)
+and [Linux](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52140909758/job/161229406924)
 passed the USB preparation and read-only inspection tests. Media writes
 were simulated. The matching public-key and disk inventory checks did
 not examine the physical computer.
@@ -121,6 +160,10 @@ verify backups and the [physical storage layout](../STRIX-STORAGE.md).
 Actual NIC negotiation, switch configuration, Wi-Fi and Bluetooth,
 GPU, NPU, USB boot, firmware settings, guest workloads and personal
 service logins remain hardware or account checks.
+
+The [earlier Strix checks](docs/strix-independent-20261227.json) predate
+the current network defaults. Use the first-enrollment results above to
+evaluate this revision.
 
 Historical [installer evidence](docs/strix-recovery-20261227.json)
 predates the independent Strix release channel. Its downloads and

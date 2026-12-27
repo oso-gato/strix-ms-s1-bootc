@@ -1,0 +1,140 @@
+{
+  "scope": "Strix CoreOS candidate on first enrollment and after reboot or OS disk replacement",
+  "environment": "Disposable hosted workers, virtual disks, isolated Tailscale control and temporary accounts. Operator hardware, devices, account policies and real USB media were outside these checks.",
+  "jobs": [
+    {
+      "scope": "pre",
+      "description": "Local role and sign-in behavior",
+      "job": "https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52157118223/job/161281251705",
+      "source": "613c072edbb83b0dc96e78343b6728bb8142e9c1",
+      "started": "2026-12-27T19:06:29Z",
+      "completed": "2026-12-27T19:07:08Z",
+      "result": "success",
+      "checks": [
+        "PASS browser and hidden-key enrollment set both roles once and printed no credentials",
+        "PASS reauthentication retained all four combinations of SSH and exit settings",
+        "PASS skip, interrupted sign-in, missing state, partial preference and route-conflict handling",
+        "PASS offline Ethernet and Tailscale copy buttons match all eight commands",
+        "Package preference, lookup failure, API and public asset listing, digest, CLI features, version and scratch cleanup passed"
+      ]
+    },
+    {
+      "scope": "mac",
+      "description": "Workstation tools on Apple Silicon",
+      "job": "https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52140909758/job/161229406618",
+      "source": "5e7c18528c190650d80502e2f10ad452d7b6bf1b",
+      "started": "2026-12-27T16:59:31Z",
+      "completed": "2026-12-27T16:59:45Z",
+      "result": "success",
+      "checks": [
+        "Image: macos-26-arm64",
+        "PASS one-connection hardware report, input bounds and SSH failure handling",
+        "PASS 25 read-only layout and redaction checks with both mount conventions",
+        "PASS Ethernet count, link speeds, bond membership, extra port and missing controller",
+        "PASS offline Ethernet and Tailscale copy buttons match all eight commands"
+      ]
+    },
+    {
+      "scope": "linux",
+      "description": "Workstation and installer tests on Linux",
+      "job": "https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52140909758/job/161229406924",
+      "source": "5e7c18528c190650d80502e2f10ad452d7b6bf1b",
+      "started": "2026-12-27T16:54:30Z",
+      "completed": "2026-12-27T16:54:48Z",
+      "result": "success",
+      "checks": [
+        "PASS 25 read-only layout and redaction checks with both mount conventions",
+        "PASS one-connection hardware report, input bounds and SSH failure handling",
+        "PASS offline Ethernet and Tailscale copy buttons match all eight commands",
+        "PASS Strix sign-in quiet-after-reset",
+        "PASS Ethernet count, link speeds, bond membership, extra port and missing controller"
+      ]
+    },
+    {
+      "scope": "apple",
+      "description": "Apple OpenSSH client with isolated Tailscale SSH",
+      "job": "https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52141427117/job/161231111260",
+      "source": "25a5e1d116abe96f7af5ad67256b6cbcbabaf1e6",
+      "started": "2026-12-27T17:08:58Z",
+      "completed": "2026-12-27T17:11:49Z",
+      "result": "success",
+      "checks": [
+        "Image: macos-26-arm64",
+        "26.7.3",
+        "OpenSSH_10.5p1, LibreSSL 3.3.6",
+        "PASS Apple OpenSSH authenticated to a local Tailscale SSH server without a client key, agent or password",
+        "PASS Apple OpenSSH reconnected with a pinned host key and opened a terminal",
+        "PASS the isolated SSH policy refused root"
+      ]
+    },
+    {
+      "scope": "direct",
+      "description": "Direct boot, keyless access, IPv4 and IPv6 egress, preference persistence",
+      "job": "https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52157118223/job/161281251643",
+      "source": "613c072edbb83b0dc96e78343b6728bb8142e9c1",
+      "started": "2026-12-27T19:06:30Z",
+      "completed": "2026-12-27T19:25:57Z",
+      "result": "success",
+      "checks": [
+        "PASS first full guest disk boot with KVM, UEFI, TPM 2.0, enforcing SELinux and DHCP on libvirt NAT",
+        "PASS second full guest disk boot with KVM, UEFI, TPM 2.0, enforcing SELinux and DHCP on libvirt NAT",
+        "PASS Fedora validated native.ign for direct custom first boot",
+        "PASS native.ign files, rootless codex-box, validation service, daily refresh and no stock VPN volume",
+        "PASS fresh default managed SSH, dual-stack exit, zero subnet routes and Ethernet bonding off",
+        "PASS fresh Tailscale SSH as core with client keys, agent and passwords disabled",
+        "PASS fresh managed SSH terminal, local validation service and rootless codex-box",
+        "PASS persisted default managed SSH, dual-stack exit, zero subnet routes and Ethernet bonding off",
+        "PASS persisted Tailscale SSH as core with client keys, agent and passwords disabled",
+        "PASS persisted managed SSH terminal, local validation service and rootless codex-box",
+        "PASS managed SSH and exit advertisement together after a cold boot, policy denied root",
+        "PASS peer authenticated through Strix exit NAT to the isolated test destination",
+        "PASS peer authenticated over IPv6 through Strix and the destination saw the exit IPv6 address",
+        "PASS managed SSH to Strix while another SSH connection traversed the same exit",
+        "PASS turning off managed SSH kept exit traffic active and restored OpenSSH",
+        "PASS turning off the exit kept managed SSH active",
+        "PASS dual-stack exit advertisement withdrawn, no local subnet advertised",
+        "PASS both opt-outs survived reboot, normal login and manual rejoin, key-only OpenSSH still works",
+        "PASS 7 live Cockpit views over the test tailnet"
+      ]
+    },
+    {
+      "scope": "usb",
+      "description": "UEFI media recovery, virtualization, host and Dev validation",
+      "job": "https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52157118223/job/161281251278",
+      "source": "613c072edbb83b0dc96e78343b6728bb8142e9c1",
+      "started": "2026-12-27T19:06:29Z",
+      "completed": "2026-12-27T19:39:27Z",
+      "result": "success",
+      "checks": [
+        "PASS official CoreOS tools read the personal USB and validated the exact live and installed Ignition",
+        "PASS UEFI USB automatic console, real keyboard approval, reboot and unchanged allocation map and contents of the data drive",
+        "PASS direct UEFI NVMe boot without USB, exact system root, Ignition, SELinux, verified OS digest and unchanged data disk",
+        "PASS selected reuse refuses blank storage before writing",
+        "PASS fresh operator key works and the obsolete key is refused",
+        "PASS create fresh Tailscale enrollment enabled managed SSH and exit advertising without a LAN route",
+        "PASS recover fresh Tailscale enrollment enabled managed SSH and exit advertising without a LAN route",
+        "PASS replacement CoreOS re-enrolled Tailscale and reused the host box and both Codex conversations offline",
+        "PASS two pristine system disks used the same data drive and recovered 2 working VM(s)",
+        "PASS replacement disk with matching filesystem identities was not mounted or written",
+        "PASS two active LACP ports, DHCP and packet exchange with an isolated switch",
+        "PASS switching back to independent DHCP on the first port",
+        "PASS interactive sign-in detection created both idle host conversations automatically",
+        "PASS recovered mailbox returned enforcing SELinux and rootless Podman to the isolated Dev client",
+        "PASS host watcher released its lock and answered again after a service restart",
+        "PASS automatic reviewer, two failures, two corrections, custom pass, standard pass and both scratch trees retired",
+        "PASS 7 live Cockpit views over the test tailnet",
+        "PASS fresh Tailscale SSH as core with client keys, agent and passwords disabled",
+        "PASS persisted default managed SSH, dual-stack exit, zero subnet routes and Ethernet bonding off",
+        "PASS persisted managed SSH terminal, local validation service and rootless codex-box",
+        "PASS managed SSH and exit advertisement together after a cold boot, policy denied root",
+        "PASS peer authenticated through Strix exit NAT to the isolated test destination",
+        "PASS peer authenticated over IPv6 through Strix and the destination saw the exit IPv6 address",
+        "PASS turning off managed SSH kept exit traffic active and restored OpenSSH",
+        "PASS turning off the exit kept managed SSH active",
+        "PASS both opt-outs survived reboot, normal login and manual rejoin, key-only OpenSSH still works",
+        "PASS first full guest disk boot with KVM, UEFI, TPM 2.0, enforcing SELinux and DHCP on libvirt NAT",
+        "PASS second full guest disk boot with KVM, UEFI, TPM 2.0, enforcing SELinux and DHCP on libvirt NAT"
+      ]
+    }
+  ]
+}

@@ -286,6 +286,13 @@ routing table or Wi-Fi preference. Libvirt's private guest NAT is separate.
    fails, use your trusted LAN connection to review the policy and
    `sudo strix-tailnet status`.
 
+The Tailscale app keeps the Mac or iPad connected. Open your usual
+SSH client for the terminal. If your Mac also has the standalone Tailscale
+CLI, `tailscale ssh core@strix` [checks the host key](https://github.com/tailscale/tailscale/blob/v1.106.6/cmd/tailscale/cli/ssh.go)
+against the one advertised by Strix. With the App Store build, use the
+ordinary SSH command above. If the machine asks for a local password,
+check that you used its Tailscale address and that managed SSH is on.
+
 Your original SSH key remains necessary for the initial LAN setup and
 useful for recovery at `core@STRIX_LAN_IP`. Tailscale SSH handles only
 connections to the tailnet address. Switching authentication modes can

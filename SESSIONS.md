@@ -5,6 +5,12 @@ over SSH. Neither host nor Dev needs a monitor, desktop, GPU, Mosh or Ghostty
 installation. Codex draws directly into the connecting terminal. Use the
 same conversation name from each device.
 
+After [enrolling Strix](STRIX.md#tailscale), connect Tailscale on your
+device. Use the Tailscale address, port 22 and username `core`. Managed
+SSH authenticates you through Tailscale when your policy allows it.
+The exit node can stay unselected. Keep the original SSH key for LAN
+recovery. Signing into Codex is a separate step.
+
 | In an SSH terminal on Strix | What opens |
 |---|---|
 | `codex-box` | The host conversation named `main` |
