@@ -1,16 +1,20 @@
 #!/usr/bin/bash
-# Only native Tailscale on an installed Strix system. Enabling an exit
-# node and taking over tailnet SSH are independent, explicit actions.
+# Native Tailscale on installed Strix. Enrollment applies both initial
+# settings together. Subsequent operator changes affect just one role.
 set -euo pipefail
 export PATH=/usr/bin:/usr/sbin LC_ALL=C
 umask 077
 fail() { echo "Strix Tailscale: $*" >&2; exit 1; }
 [[ $EUID == 0 && -s /usr/share/fedora-strix/sequence && -e /run/ostree-booted && ! -e /run/ostree-live &&
    $(getenforce) == Enforcing ]] || fail 'Use sudo strix-tailnet on installed, enforcing Strix CoreOS.'
-[[ ( $# == 1 && $1 == status ) || ( $# == 2 && $1 == @(ssh|exit) && $2 == @(on|off) ) ]] ||
+[[ ( $# == 1 && $1 == @(status|--enroll) ) || ( $# == 2 && $1 == @(ssh|exit) && $2 == @(on|off) ) ]] ||
     fail 'Use status, ssh on|off or exit on|off.'
 exec 9>/run/strix-tailnet.lock
 flock -n 9 || fail 'Another change is in progress.'
+if [[ $1 == --enroll ]]; then
+    [[ ! -e /var/lib/strix-tailnet-joined ]] || exit 0
+    set -- enroll on
+fi
 # Never print the full status, account, peer list or preferences.
 tailscale status --json | jq -e '.BackendState=="Running" and (.Self.ID | length>0)' >/dev/null ||
     fail 'Join Tailscale first with host-setup.'
@@ -40,11 +44,20 @@ elif [[ $2 == on ]]; then
         fail 'Review existing subnet advertisements or a selected exit node before enabling.'
     enabled=no
     if systemctl is-enabled --quiet "$unit"; then enabled=yes; fi
+    flags=(--advertise-exit-node=true)
+    if [[ $1 == enroll ]]; then flags+=(--ssh=true); fi
     if ! systemctl enable --now "$unit" ||
        [[ $(sysctl -n net.ipv4.ip_forward) != 1 || $(sysctl -n net.ipv6.conf.all.forwarding) != 1 ]] ||
-       ! tailscale set --advertise-exit-node=true; then
+       ! tailscale set "${flags[@]}"; then
         if [[ $enabled == no ]]; then systemctl disable --now "$unit"; fi
         fail 'Exit setup failed. Check status. Reboot to reapply normal forwarding settings.'
+    fi
+    if [[ $1 == enroll ]]; then
+        prefs | jq -e '.ssh and .exit and .other == 0' >/dev/null ||
+            fail 'Tailscale did not confirm both defaults. Keep LAN SSH open and rerun host-setup.'
+        echo 'Managed Tailscale SSH is on. Allow your identity to reach TCP 22 and SSH as core.'
+        echo 'Strix offers an exit. Approve it in Tailscale and select it on clients that should use it.'
+        exit 0
     fi
     echo 'Approve Strix as an exit node in Tailscale and select it on the client.'
 else

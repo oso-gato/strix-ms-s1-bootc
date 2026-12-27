@@ -17,6 +17,18 @@ echo 'Starting Tailscale. Ctrl+C returns to the shell.'
 [[ -s /usr/share/fedora-strix/sequence ]] || fail 'Expected installed Strix CoreOS.'
 systemctl start tailscaled.service
 if ! /usr/bin/tailscale wait --timeout=5s >/dev/null 2>&1; then
+    up=(up --accept-dns=false --timeout=5m)
+    if [[ -e $done_file ]]; then
+        # 'up' requires existing non-default flags during reauthentication.
+        # Preserve independent choices, including an opted-out role.
+        current=$(/usr/bin/tailscale debug prefs | jq -er '
+            select((.RunSSH | type) == "boolean") |
+            [.RunSSH, ((["0.0.0.0/0","::/0"] - (.AdvertiseRoutes // [])) == [])] | @tsv')
+        read -r managed advertise <<<"$current"
+        up+=("--ssh=$managed" "--advertise-exit-node=$advertise")
+    else
+        echo 'First enrollment turns on Tailscale SSH and offers this machine as an exit node.'
+    fi
     # Never hand a line meant for the shell to Tailscale as an auth key.
     declare +x key=''
     echo 'Press Enter for a browser link, paste a Tailscale auth key, or type skip for a shell.'
@@ -24,10 +36,10 @@ if ! /usr/bin/tailscale wait --timeout=5s >/dev/null 2>&1; then
     echo
     case $key in
         skip) echo 'Deferred. Reconnect or run sudo strix-join to resume.'; exit 0 ;;
-        '') /usr/bin/tailscale up --accept-dns=false --timeout=5m ;;
+        '') /usr/bin/tailscale "${up[@]}" ;;
         tskey-auth-?*)
             [[ $key != *[[:space:]]* ]] || fail 'Expected one Tailscale auth key.'
-            printf '%s' "$key" | /usr/bin/tailscale up --accept-dns=false --timeout=5m --auth-key=file:/dev/stdin ;;
+            printf '%s' "$key" | /usr/bin/tailscale "${up[@]}" --auth-key=file:/dev/stdin ;;
         *) fail 'Use a Tailscale auth key or press Enter for the browser.' ;;
     esac
     unset key
@@ -38,5 +50,9 @@ address=$(/usr/bin/tailscale status --json | jq -er '
     select(.BackendState == "Running" and (.Self.ID | type == "string" and length > 0))
     | first(.TailscaleIPs[] | select(test("^[0-9]+([.][0-9]+){3}$")))')
 [[ -n $address ]] || fail 'Tailscale has no private IPv4 address.'
-touch "$done_file"
+if [[ ! -e $done_file ]]; then
+    # A sign-in interrupted before this point resumes without another login.
+    /usr/bin/strix-tailnet --enroll
+    touch "$done_file"
+fi
 printf 'Tailscale is connected. After setup, check private access with ssh core@%s\n' "$address"

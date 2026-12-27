@@ -25,9 +25,9 @@ if [[ $# == 1 && $1 == status ]]; then
     if [[ -e $root/strix-bond.nmconnection ]]; then echo 'Next boot: LACP on'; else echo 'Next boot: Strix bonding off'; fi
     exit
 fi
-[[ $EUID == 0 ]] || fail 'Use sudo strix-network on or sudo strix-network off.'
+[[ $EUID == 0 ]] || fail 'Use sudo strix-network-bond on or sudo strix-network-bond off.'
 if [[ $# == 1 && $1 == @(on|off) ]]; then
-    [[ ${#ports[@]} == 2 ]] || fail 'Expected exactly two RTL8127 ports bound to r8169. Check strix-network status.'
+    [[ ${#ports[@]} == 2 ]] || fail 'Expected exactly two RTL8127 ports bound to r8169. Check strix-network-bond status.'
     if [[ $1 == on ]]; then
         set -- lacp "${ports[@]}"
     else
@@ -42,9 +42,9 @@ if [[ $# == 1 && $1 == @(on|off) ]]; then
     fi
 fi
 [[ $# == 3 && $1 == @(lacp|dhcp) && $2 != "$3" ]] ||
-    fail 'Use status or sudo strix-network on|off. Advanced: lacp|dhcp PORT1 PORT2.'
+    fail 'Use status or sudo strix-network-bond on|off. Advanced: lacp|dhcp PORT1 PORT2.'
 umask 077
-exec 9>/run/strix-network.lock
+exec 9>/run/strix-network-bond.lock
 flock -n 9 || fail 'Another network change is in progress.'
 stage=$(mktemp -d "$root/.strix.XXXXXXXX")
 trap 'rm -r -- "$stage"' EXIT

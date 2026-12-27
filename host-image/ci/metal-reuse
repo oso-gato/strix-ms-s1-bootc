@@ -164,6 +164,9 @@ review(json.load(sys.stdin), {"system": drive_id("STRIX_SYSTEM"), "data": drive_
             codex-box login status >/dev/null 2>&1 && echo "Test sign-in still present"'
         exit 1
     fi
+    ssh_lab sudo strix-tailnet status |
+        grep -Fx 'Tailscale connected. Managed SSH: true. Advertising exit: true. Other advertised routes: 0.'
+    echo "PASS $mode fresh Tailscale enrollment enabled managed SSH and exit advertising without a LAN route"
     python3 -B "$ci/login-probe.py" quiet "$port"
     reuse_pair >"$mode-threads"
     [[ $(wc -l <"$mode-threads") == 2 ]]

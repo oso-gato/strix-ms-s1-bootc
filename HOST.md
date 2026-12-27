@@ -14,7 +14,9 @@ blocked. Keep the sandbox and the queue's access controls in place.
 
 Keep SELinux enforcing, Zincati masked and the Cockpit socket on loopback.
 Check sudo bootc status, fedora-strix-image.timer and native tailscaled.
-Use strix-network status and sudo strix-tailnet status to inspect access.
+Use sudo strix-network-bond status and sudo strix-tailnet status to inspect access.
+Initial enrollment enables Tailscale SSH and offers an exit node. Ethernet
+bonding starts off. Keep existing choices on upgrades and reconnects.
 Never change bonding, SSH, exit service or routing without operator approval.
 Leave the data SSD and retained libvirt state intact. Use the rootless
 tools image and disposable build trees for validation. Never install host

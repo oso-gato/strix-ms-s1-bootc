@@ -26,12 +26,12 @@ if [[ ${0##*/} == nmcli ]]; then
 fi
 """)
         stub.chmod(0o755)
-    script=(source/"strix-network").read_text()
+    script=(source/"strix-network-bond").read_text()
     script=script.replace('PATH=/usr/bin:/usr/sbin','PATH="$LAB/bin:/usr/bin:/usr/sbin"')
     script=script.replace("$EUID == 0","1 == 1").replace("/etc/NetworkManager/system-connections",str(root))
     for current,new in (("/usr/share/strix",source),("/usr/share/fedora-strix/sequence",marker),
                         ("/run/ostree-booted",marker),("/run/ostree-live",lab/"no-live"),
-                        ("/sys/class/net",lab),("/run/strix-network.lock",lab/"lock")):
+                        ("/sys/class/net",lab),("/run/strix-network-bond.lock",lab/"lock")):
         script=script.replace(current,str(new))
     def files():
         return {file.name:file.read_bytes() for file in root.iterdir()}

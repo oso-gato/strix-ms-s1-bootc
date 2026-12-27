@@ -33,7 +33,7 @@ server peer0
 # claim the virtual NICs. Exercise the one-argument switches with a private
 # synthetic PCI inventory; the actual NetworkManager and switch stay real.
 [[ ! -e $profiles/strix-bond.nmconnection ]]
-if /usr/bin/strix-network on; then exit 1; fi
+if /usr/bin/strix-network-bond on; then exit 1; fi
 inventory=$(mktemp -d /run/strix-nics.XXXXXX)
 for port in enp700s0 enp701s0; do
     mkdir -p "$inventory/$port/device"
@@ -47,7 +47,7 @@ stage() {
     # shellcheck disable=SC2016 # Positional parameters belong to the private shell.
     unshare --mount --propagation private bash -ec '
         mount --bind "$1" /sys/class/net
-        exec /usr/bin/strix-network "$2"
+        exec /usr/bin/strix-network-bond "$2"
     ' -- "$inventory" "$1"
 }
 stage on

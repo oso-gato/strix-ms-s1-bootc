@@ -82,12 +82,24 @@ private_login() {
     [[ $(cat identity) == "$key" ]]
     address=$(cut -f3 identity)
     [[ $address =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
-    # Authenticate through the peer using the SAME host key as the original
-    # boot. Verify both the operator key and the managed connection path.
-    local -a private=(ssh -T -i key -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=12
-        -o "HostKeyAlias=[127.0.0.1]:$port" -o UserKnownHostsFile="$lab/known_hosts" -o StrictHostKeyChecking=yes
+    # The first trust decision is confined to this credential-free test
+    # tailnet. Pin it for the next boot. Disable client credentials.
+    local policy=accept-new
+    if [[ $mode == persisted ]]; then policy=yes; fi
+    local -a private=(ssh -T -F /dev/null -o BatchMode=yes -o ConnectTimeout=12
+        -o IdentityFile=none -o IdentityAgent=none -o PubkeyAuthentication=no
+        -o HostbasedAuthentication=no -o GSSAPIAuthentication=no
+        -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no
+        -o UserKnownHostsFile="$lab/managed-hosts" -o StrictHostKeyChecking="$policy"
         -o "ProxyCommand=sudo -n podman exec -i $peer /usr/bin/tailscale --socket=/run/peer.sock nc %h %p"
         "core@$address")
+    ssh_lab 'sudo strix-tailnet status && sudo strix-network-bond status' >"$lab/roles"
+    grep -Fx 'Tailscale connected. Managed SSH: true. Advertising exit: true. Other advertised routes: 0.' "$lab/roles"
+    grep -Fx 'Next boot: Strix bonding off' "$lab/roles"
+    ssh_lab 'sudo systemctl is-active --quiet strix-exit-forwarding.service &&
+        test "$(sysctl -n net.ipv4.ip_forward)" = 1 && test "$(sysctl -n net.ipv6.conf.all.forwarding)" = 1 &&
+        test ! -e /sys/class/net/bond0'
+    echo "PASS $mode default managed SSH, dual-stack exit, zero subnet routes and Ethernet bonding off"
     local logged_in=no
     for _ in {1..4}; do
         if [[ $("${private[@]}" 'id -un && getenforce') == $'core\nEnforcing' ]]; then
@@ -97,6 +109,15 @@ private_login() {
         sleep 2
     done
     [[ $logged_in == yes ]]
+    echo "PASS $mode Tailscale SSH as core with client keys, agent and passwords disabled"
+    # Exercise a remote terminal and the operator tools.
+    "${private[@]:0:${#private[@]}-1}" -tt "core@$address" 'set -e
+        test -t 0 && test -t 1 && test -t 2 || exit 1
+        test "$(id -un)" = core
+        sudo -n true
+        systemctl --user is-active --quiet codex-box-checks.service
+        codex-box run codex --version' </dev/null
+    echo "PASS $mode managed SSH terminal, local validation service and rootless codex-box"
     if [[ $mode == fresh ]]; then
         "${private[@]}" 'curl -fsS http://127.0.0.1:9090/ping' | jq -e '.service=="cockpit"' >/dev/null
         if [[ ${STRIX_TEST_BROWSER:-} == 1 ]]; then

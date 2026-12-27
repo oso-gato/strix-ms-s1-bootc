@@ -260,8 +260,6 @@ fi
 source "$ci/test-tailnet"
 start_tailnet
 private_login fresh
-# shellcheck disable=SC1091
-source "$ci/test-roles"
 if [[ ${STRIX_TEST_HANDOFF:-} == 1 ]]; then
     prepare_handoff
 fi
@@ -277,7 +275,9 @@ echo 'PASS second cold boot without Ignition input, existing keys and native pri
 if [[ ${STRIX_TEST_HANDOFF:-} == 1 ]]; then
     ssh_lab 'bash handoff/check-handoff run' </dev/null
 fi
-check_combined_roles
+# Check untouched defaults after the cold boot before testing each switch.
+# shellcheck disable=SC1091
+source "$ci/test-roles"
 if [[ ${STRIX_TEST_UEFI_GUEST:-} == 1 ]]; then
     # The Fedora-verified disk was already downloaded to build the RAW.
     # Only a copy in the isolated guest is ever booted under libvirt.

@@ -48,6 +48,8 @@ try:
         send("skip")
         wait(b"Deferred.", 95)
     elif mode == "existing":
+        wait(b"Managed Tailscale SSH is on.")
+        wait(b"Strix offers an exit.")
         wait(b"ssh core@100.")
         wait(b"Ready. Run codex-box for host management", 75)
     # The login helper can still own the tty after its final message.

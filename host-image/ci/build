@@ -13,7 +13,7 @@ base=$(ci/import-fcos)
 mkdir "$tmp/recipe"
 cp -a strix/. "$tmp/recipe/"
 # Keep these helpers in the signed image so updates and rollbacks include them.
-install -D -m755 ../coreos/strix-network "$tmp/recipe/rootfs/usr/bin/strix-network"
+install -D -m755 ../coreos/strix-network-bond "$tmp/recipe/rootfs/usr/bin/strix-network-bond"
 install -D -m755 ../coreos/strix-tailnet "$tmp/recipe/rootfs/usr/bin/strix-tailnet"
 install -d "$tmp/recipe/rootfs/usr/share/strix"
 install -m644 ../coreos/strix-*.nm "$tmp/recipe/rootfs/usr/share/strix/"
