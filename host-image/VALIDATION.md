@@ -1,92 +1,127 @@
 # Strix validation
 
-## Earlier test of the installer logic
+The [Strix image workflow](../.github/workflows/images.yml) and the
+[operator tools](../coreos/strix_usb.py) belong to `oso-gato/strix-ms-s1-bootc`.
+The [test record](docs/strix-independent-20261227.json) links the revisions,
+job logs and selected checks. These are isolated test builds. No production
+signature was issued and no physical computer was reset.
 
-This is historical evidence from the shared laboratory revision.
-The independent Strix release uses a separate trust identity.
+## Strix recovery on two drives
 
-### Strix recovery on two drives
+The [UEFI USB run](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52132031322/job/161200916237) booted from a personalized copy of the live
+image. The test controller, SSH keys, VPN identities and disk serials were
+disposable. Only the workstation copy used a lab signature. The shipping
+tool refused that signature.
 
-The [boot test](https://github.com/oso-gato/fedora-bootstrap/actions/runs/52117887842/job/161155651444) used [source 9693268](https://github.com/oso-gato/fedora-bootstrap/tree/969326843426b64fdecd4bac381f2c5b690ebb6d).
-The [record](docs/strix-recovery-20261227.json) identifies the exact
-image, lab ISO copies, firmware checks and Strix-only RPMs. The
-[macOS](https://github.com/oso-gato/fedora-bootstrap/actions/runs/52119671040/job/161161358080) and [Linux](https://github.com/oso-gato/fedora-bootstrap/actions/runs/52114178254/job/161143834643)
-clients exercised personalization and simulated writes. The same
-installer files ran on Linux and Intel macOS 26.7.3. The Mac queried
-its disk inventory read-only. No Apple Silicon runner picked up this
-revision. This trial did not publish a signed release.
+- A wrong serial stopped installation. The accepted plan wrote the
+  virtual 2 TB system disk. After removal of the USB the system booted
+  with SELinux enforcing. Without `--reuse-data`, the allocation map
+  and marker regions on the 4 TB data disk stayed unchanged.
+- The explicit reuse test rejected blank storage, an invalid retained
+  home and a disk with the right filesystems but the wrong serial.
+  The running installation passed the [read-only disk inspection](../coreos/inspect_strix.py).
+- Two fresh system disks used the same four XFS volumes. The first user's
+  old key failed after reset. The selected key worked. A rootless Podman
+  volume survived under home and a system volume survived on the separate
+  containers partition. The two VMs read their saved disks after restart.
+- The replacement host re-enrolled Tailscale with a new identity. The
+  host box and both conversation IDs survived in the old home. A real
+  [Fedora Dev client](https://github.com/oso-gato/fedora-dev/blob/bf163b920bba50007b3750b99db439e7be20fa25/host-check)
+  received host validation replies after recovery.
 
-1. The live Fedora USB and the installed OS used separate Ignition files.
-   On the default path, two virtual NVMe drives were present. The installer
-   refused the wrong serial. After keyboard approval it wrote the 2 TB
-   system drive. The virtual disk then booted without the USB. Both marker
-   regions and the allocation map of the 4 TB data drive stayed unchanged.
-2. A second USB selected `--reuse-data`. A blank drive and an invalid
-   home failed before the erase prompt. The [fixture](ci/fixture-strix-data)
-   created four XFS partitions on a disposable disk. Two fresh system
-   overlays booted independently from the same installed image. Only the
-   data disk held VM state and Podman volumes between them. Both logins
-   accepted the new key and refused the old key on the retained home.
-3. [System libvirt](ci/guest-strix-vm) booted two persistent UEFI Linux
-   guests with virtual NICs on the default NAT network and file-backed
-   virtio disks. One used nested KVM without a TPM. The other used QEMU
-   software emulation with a TPM 2.0. The second host boot recovered both
-   original definitions and UUIDs without redefining them. The lab checked
-   SHA-256 for each disk, firmware variables, kernel, initramfs and the
-   emulated TPM state before restarting. Each guest reached PID 1 and
-   read its own seeded block on both boots.
-4. [Podman](ci/guest-strix-volumes) recovered actual volume markers in
-   the operator and system stores. A different synthetic NVMe with cloned
-   UUIDs failed the identity check before normal startup. Its allocation
-   map, including zeroed extents, was unchanged.
-5. The [network test](ci/guest-strix-net) negotiated two active links with
-   a virtual 802.3ad switch, obtained DHCP and exchanged packets. It then
-   restarted the test links in single-port DHCP mode and repeated the
-   exchange. The [radio test](ci/guest-strix-radio) loaded the drivers
-   and NetworkManager Wi-Fi plugin, parsed a sample SSID and checked the
-   supplicant and BlueZ on D-Bus.
-6. The system-only installation also ran the agent and private-network
-   tests, including the nested Dev handoff and the Cockpit browser test.
-   The Virtual Machines page displayed a test system domain. The lab used
-   actual Codex binaries with scripted replies and temporary credentials.
-7. The [recovery lab](ci/metal-reuse) used the same home on a clean
-   system deployment. Tailscale prompted again. The lab joined an isolated
-   coordinator and confirmed a different node public key. The agent image
-   and both saved thread IDs (`main` and `reviews`) matched the originals.
-   A subsequent interactive SSH login skipped setup. This tests an
-   existing local credential, without a real OpenAI sign-in.
-8. An [earlier reset](https://github.com/oso-gato/fedora-bootstrap/actions/runs/52111387634/job/161134984191)
-   restored both sessions, but the validation service stopped. In a
-   separate PID 1 test the previous Python worker still held the mailbox
-   lock after a stop signal. The updated worker stopped and released it
-   on three consecutive attempts. On the recovered Fedora system the
-   [Dev client](https://github.com/oso-gato/fedora-dev/blob/bf163b920bba50007b3750b99db439e7be20fa25/host-check)
-   in an isolated Podman container received `Enforcing` and `true`
-   from the host. Stopping the service released its lock. Starting it
-   again allowed another check to return `Enforcing`.
+### From Dev to the host and back
 
-**Test boundary** · Nested KVM guests with a software TPM stalled in UEFI
-using both the [CRB](https://github.com/oso-gato/fedora-bootstrap/actions/runs/52102733474/job/161107239008)
-and [TIS](https://github.com/oso-gato/fedora-bootstrap/actions/runs/52108040890/job/161124315152)
-interfaces. Neither reached the Linux marker in 240 seconds. These
-results leave the combination unverified on physical Strix hardware.
-The lab tested KVM and software TPM separately, without Secure Boot
-inside the guests. It did not restore a VM taken from real hardware.
+A [second check](ci/check-handoff) ran after a cold boot with the actual
+Codex servers, nested rootless containers and local mailboxes. An offline
+responder supplied scripted model turns. The review conversation picked up
+custom requests. The original Dev conversation received two failures, made
+two corrections, completed a custom and a standard check, and retired both
+temporary trees. This verifies message delivery and recovery. The quality
+of a live model's judgment was outside the test.
 
-An [earlier run](https://github.com/oso-gato/fedora-bootstrap/actions/runs/52114178254/job/161143834730)
-passed mailbox recovery. Its accelerated guest entered Linux but did
-not finish startup on the second boot. The browser also saw a blank
-Podman frame. The current lab uses serial-only test guests with a
-virtio entropy source and no legacy keyboard or mouse probes. The
-browser waits for visible plugin content and can reload a blank frame
-once. A missing container name still fails the test. The cause of the
-earlier stalls was not isolated. These changes affect test guests and
-the browser check only. The passing run needed no browser reload.
+Chrome authenticated to private Cockpit. System, Files, Podman, Network,
+SELinux, OSTree and Virtual Machines all displayed live guest data.
 
-The [disk guide](../STRIX-STORAGE.md) describes the physical checks.
-The lab requires `strix-check` to report missing physical devices on
-the VM. Its expected failure appears in the log. The separate image
-check passed. The trial used no physical Strix controller, personal
-guest workload, switch, Wi-Fi access point, Bluetooth accessory,
-private tailnet, USB stick or production SSD.
-The earlier candidate downloads below predate this recovery work.
+## Network access
+
+The [network test](ci/guest-strix-net) gave NetworkManager two simulated
+Ethernet ports and an isolated Linux 802.3ad switch. It staged the actual
+`on` and `off` commands. Both links joined the bond, obtained a DHCP lease
+and exchanged packets. Staging the return to independent Ethernet kept
+the active link working. With the switch back in standalone mode, one
+port obtained a DHCP lease and passed traffic.
+
+The [direct disk test](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52127127828/job/161185165001)
+started with no bond, exit advertisement, subnet advertisement or managed
+SSH. A peer authenticated with the operator key. The test SSH policy then
+accepted `core` without a key and refused `root`. Turning it off restored
+the original OpenSSH key and host identity. The lab controller simulated
+approval of both default routes. A second node selected Strix and reached
+an isolated IPv4 destination through it. Withdrawing the exit removed
+both routes. A [dual-stack run](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52132384207/job/161202038677) also authenticated to an isolated IPv6
+destination. Each server saw the exit's corresponding address.
+Neither connection left the disposable network.
+
+The [combined-role test](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52131022028/job/161197672842) ran managed SSH while a separate connection
+used the exit. Both roles and forwarding settings survived a cold boot.
+Withdrawing the exit kept managed SSH working. Turning off managed SSH
+restored ordinary key access.
+
+## Virtual machines
+
+[Libvirt](ci/guest-strix-vm) booted and recovered two UEFI Linux guests.
+One used nested KVM without a TPM. One used software CPU emulation with a
+TPM 2.0 emulator. The default libvirt network was active and set to
+autostart. Each VM kept its definition, UUID, NVRAM and disk contents.
+The TPM-backed guest kept its TPM state.
+
+The [full-disk test](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52129555805/job/161192919822) booted the verified Fedora CoreOS disk twice as
+a guest. [The probe](ci/guest-strix-tpm) checked the KVM and TPM devices
+in QEMU, two distinct guest boot IDs, UEFI, enforcing SELinux, TPM 2.0,
+a default DHCP route through libvirt and a nonempty saved TPM state.
+It used two virtual CPUs, 4 GiB RAM, q35 and the CRB interface.
+Earlier one-CPU tests using a direct kernel and a small initramfs stalled
+in firmware with either TPM interface. The successful disk test used
+the normal UEFI bootloader. Secure Boot, Windows and guest disk encryption
+were outside this test.
+
+## Agent installation and sessions
+
+[Offline installation checks](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52133589882/job/161205904670) covered the Fedora RPM preference,
+official release metadata, failed DNS and connection attempts, rejected
+certificates, invalid digests and incomplete asset lists. A separate
+local check simulated an unreachable release API and validated the
+official Linux x86-64 Codex 0.180.0 archive against its SHA-256 value.
+Both roles passed the [terminal and session tests](../SESSIONS.md#reproduce-the-tests)
+in a local Linux test environment. These used real PTYs and scripted
+model responses without production credentials.
+
+## Workstation and hardware limits
+
+[Apple Silicon running macOS 26.7.3](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52133302889/job/161211186443)
+and [Linux](https://github.com/oso-gato/strix-ms-s1-bootc/actions/runs/52133302889/job/161204985013)
+passed the USB preparation and read-only inspection tests. Media writes
+were simulated. The matching public-key and disk inventory checks did
+not examine the physical computer.
+
+The workstation [inspection tool](../coreos/inspect_strix.py) was also
+tested over a real loopback OpenSSH connection isolated in a network
+namespace with a synthetic inventory, NICs and disks. A host-key mismatch
+prevented execution. One trusted connection returned both reports. The
+reader rejected a mismatched data drive and an unexpected controller.
+The [command card](../Strix-Controls.html) ran offline in Chromium at
+12 widths. All eight command values matched the terminal instructions.
+Blocked clipboard access and disabled JavaScript left the text usable.
+
+The [hardware check](strix/rootfs/usr/bin/strix-check) verified the
+installed firmware and signed driver files. The rehearsal explicitly
+required it to reject a VM as physical hardware. The live NetworkManager
+and Bluetooth service tests use virtual hardware. Before deployment,
+verify backups and the [physical storage layout](../STRIX-STORAGE.md).
+Actual NIC negotiation, switch configuration, Wi-Fi and Bluetooth,
+GPU, NPU, USB boot, firmware settings, guest workloads and personal
+service logins remain hardware or account checks.
+
+Historical [installer evidence](docs/strix-recovery-20261227.json)
+predates the independent Strix release channel. Its downloads and
+trust identities are not installation inputs for this candidate.
