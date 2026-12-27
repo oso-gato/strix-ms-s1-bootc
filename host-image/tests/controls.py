@@ -95,19 +95,26 @@ esac
         env = dict(STATE=directory, PATH=f"{lab}:/usr/bin:/bin", CASE=case, ROLE=role,
                    PROFILE=profile, IMAGE=image, TARGET=target, TESTED_ARCHIVE=str(archive), DOCKER_CONFIG=directory, GITHUB_REF="refs/heads/main",
                    GITHUB_REPOSITORY="oso-gato/strix-ms-s1-bootc", GITHUB_EVENT_NAME="schedule")
+        if case in ("same_renew", "same_automatic", "same_unsigned", "same_manual"):
+            if case != "same_automatic":
+                env["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+            env["RENEW_MEDIA"] = "false" if case == "same_manual" else "true"
         res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=10)
         log = (lab/"log").read_text() if (lab/"log").is_file() else ""
         assert (res.returncode == 0) == expect, (role, case, res.stderr, log)
         assert "systemctl reboot" not in log and "--apply" not in log
         if pub:
-            assert log.count("skopeo copy") == (2 if expect and case != "same" else
+            assert log.count("skopeo copy") == (2 if expect and case not in ("same", "same_automatic", "same_manual") else
                                                 1 if case in ("changed_remote", "unsigned", "private") else 0), log
-            assert ("cosign sign" in log) == (case in ("new", "changed", "unsigned")), log
-            if case.startswith("same"):
+            assert ("cosign sign" in log) == (case in ("new", "changed", "unsigned", "same_renew")), log
+            if case == "same_renew":
+                assert log.count("cosign verify") == 2
+                assert log.index("cosign verify") < log.index("skopeo copy")
+            elif case.startswith("same"):
                 assert "cosign verify" in log and "cosign sign" not in log
             assert "podman build" not in log
             if log.count("skopeo copy") == 2:
-                assert log.index("skopeo copy") < log.index("cosign sign") < log.index("cosign verify") < log.rindex("skopeo copy")
+                assert log.index("skopeo copy") < log.index("cosign sign") < log.rindex("cosign verify") < log.rindex("skopeo copy")
                 assert "oci-archive:" + str(archive) in log
                 assert "docker://" + target in log
         else:
@@ -128,5 +135,7 @@ esac
     run("update", "failed", False)
     run("switch", "foreign", False)
     run("publish", "foreign", False, "vps")
+    for kind in ("same_automatic", "same_manual", "same_renew"):
+        run("publish", kind, True)
     for name in ("new", "changed", "same", "same_unsigned", "same_private", "denied", "unsigned", "missing", "corrupt", "changed_remote", "private", "mismatch"):
         run("publish", name, name in ("new", "changed", "same"))

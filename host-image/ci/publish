@@ -31,8 +31,13 @@ if skopeo inspect --authfile "$auth" --retry-times=3 --config "docker://$referen
         current=$("${anonymous[@]}" skopeo inspect --authfile "$tmp/public/config.json" --retry-times=3 \
             --raw "docker://$reference:stable" | sha256sum | cut -d' ' -f1)
         verify_public "sha256:$current"
-        echo 'Unchanged base, recipe and installed RPMs. Verified the public release.'
-        exit 0
+        if [[ $GITHUB_EVENT_NAME != workflow_dispatch || ${RENEW_MEDIA:-false} != true ]]; then
+            echo 'Unchanged base, recipe and installed RPMs. Verified the public release.'
+            exit 0
+        fi
+        # An expired or interrupted Actions upload cannot be restored from
+        # the registry. Publish the matching boot-tested image and USB pair.
+        echo 'Explicit recovery media renewal requested on main.'
     fi
 elif ! grep -Eiq 'MANIFEST_UNKNOWN|manifest unknown|NAME_UNKNOWN|name unknown' "$tmp/err"; then
     cat "$tmp/err" >&2

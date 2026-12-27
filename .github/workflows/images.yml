@@ -6,6 +6,12 @@ on:
   schedule:
     - cron: '31 4 * * *'
   workflow_dispatch:
+    inputs:
+      renew_media:
+        description: Rebuild the signed Strix image and recovery media even if packages have not changed
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 defaults:
@@ -87,10 +93,11 @@ jobs:
           STRIX_TEST_BROWSER: "1"
           STRIX_TEST_COMMANDS: "1"
         run: ci/test-strix
-      - name: Publish only changed, tested images
+      - name: Publish tested changes or explicitly renew recovery media
         env:
           TESTED_ARCHIVE: ${{ runner.temp }}/fedora-strix.oci.tar
           REGISTRY_TOKEN: ${{ github.token }}
+          RENEW_MEDIA: ${{ github.event_name == 'workflow_dispatch' && inputs.renew_media }}
           PROFILE: strix
         run: |
           export DOCKER_CONFIG="$RUNNER_TEMP/ghcr"

@@ -107,6 +107,14 @@ python3 -B coreos/strix_usb.py --inventory OWNER/REPOSITORY --flash --reuse-data
   Signature verification still applies. Keep signed media for recovery
   before GitHub's artifact retention period ends.
 
+The signed RAW and USB archives expire after 60 days. If a release upload
+was interrupted or expired and the installed packages are unchanged, the
+repository owner can run **Strix CoreOS image and recovery USB** on
+`main` with **renew_media** selected. This explicitly publishes a fresh
+matched system image and recovery media after the complete boot trial.
+It can stage an update for installed Strix hosts. Normal runs skip
+publication when inputs are unchanged.
+
 ## What happens automatically
 
 The [build](host-image/ci/usb-media) starts with the Fedora-verified live
