@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Use the public Go checksum database and pin the test server module.
+set -euo pipefail
+umask 077
+[[ $# == 1 ]]
+mkdir -p "$1"
+target=$(realpath "$1")/testcontrol
+sourcefile=$(dirname "$(realpath "$0")")/controller.go
+export GOTOOLCHAIN=go1.27.4+auto CGO_ENABLED=0 GOSUMDB=sum.golang.org
+module=$(go mod download -json tailscale.com@v1.106.6)
+dir=$(jq -er 'select(.Sum=="h1:B74p2QKw74hoeP8ZMTW33+xxdfD81ZA6IQrC5pWStM4=") | .Dir' <<<"$module")
+cd "$dir"
+go build -mod=readonly -trimpath -ldflags='-s -w' -o "$target" "$sourcefile"
