@@ -9,7 +9,7 @@ dir=/var/lib/libvirt/images
 disk=$dir/$name.qcow2
 serial=/var/log/libvirt/qemu/$name-serial.log
 v() { virsh -c qemu:///system "$@"; }
-[[ -s $disk && ! -L $disk && ! -e /etc/libvirt/qemu/$name.xml ]]
+[[ -s $disk && ! -L $disk && ! -e /etc/libvirt/qemu/$name.xml && ! -e $serial && ! -L $serial ]]
 trap 'echo "Nested KVM test failed at line $LINENO"; v domstate "$name" || :; tail -30 "$serial" || :; tail -20 "/var/log/libvirt/qemu/$name.log" || :; journalctl -b -g "avc:.*denied" --no-pager -n 6 || :' ERR
 qemu-img check -q "$disk"
 qemu-img resize -q -f qcow2 "$disk" 20G
@@ -39,7 +39,7 @@ cat >/run/probe.xml <<EOF
 <domain type="kvm">
   <name>$name</name>
   <memory unit="MiB">4096</memory><vcpu>2</vcpu>
-  <cpu mode="host-model"/>
+  <cpu mode="host-passthrough" migratable="off"/>
   <sysinfo type="fwcfg"><entry name="opt/com.coreos/config" file="$dir/$name.ign"/></sysinfo>
   <os firmware="efi"><type arch="x86_64" machine="q35">hvm</type>
     <firmware><feature enabled="no" name="secure-boot"/></firmware>
@@ -52,27 +52,57 @@ cat >/run/probe.xml <<EOF
     <interface type="network"><source network="default"/><model type="virtio"/></interface>
     <rng model="virtio"><backend model="random">/dev/urandom</backend></rng>
     <tpm model="tpm-crb"><backend type="emulator" version="2.0"/></tpm>
-    <serial type="file"><source path="$serial" append="off"/><target port="0"/></serial>
+    <serial type="file"><source path="$serial" append="on"/><target port="0"/></serial>
   </devices>
 </domain>
 EOF
 v define /run/probe.xml
 id=$(v domuuid "$name")
+# Keep a single serial stream for virtlogd across cold boots. Never
+# accept the first boot's readiness line as evidence for the second.
+# Use the same CPU mode as the KVM recovery guest on this one worker.
+progress() {
+    echo "$stage boot: $1 s, $(stat -c %s "$serial" 2>/dev/null || echo 0) bytes on the console"
+    v domstats "$name" --state --cpu-total --block |
+        grep -E 'state.state|cpu.time|block.[0-9]+.(rd|wr).bytes' || :
+    v qemu-monitor-command "$name" '{"execute":"query-status"}' | jq -c '.return' || :
+    if [[ -s $serial ]]; then tail -4 "$serial"; fi
+}
 previous=
 for stage in first second; do
-    rm -f -- "$serial"
     v start "$name"
     v qemu-monitor-command "$name" '{"execute":"query-kvm"}' | jq -e '.return.enabled == true'
     v qemu-monitor-command "$name" '{"execute":"query-tpm"}' | jq -e '.return[0].model == "tpm-crb"'
-    for elapsed in {1..300}; do
-        if [[ -s $serial ]] && grep -aqE 'STRIX-GUEST-READY [0-9a-f-]{36} ' "$serial"; then break; fi
-        if (( elapsed % 60 == 0 )); then tail -8 "$serial" || :; fi
+    # Several layers of virtualization can make wall time much
+    # longer than guest time. Allow up to nine minutes per cold boot.
+    start=$SECONDS
+    next=60
+    : >/run/report
+    while (( SECONDS - start < 540 )); do
+        if [[ -s $serial ]]; then
+            LC_ALL=C awk -v prev="$previous" '
+                match($0, /STRIX-GUEST-READY [0-9a-f-]{36} [[:alnum:]_.-]+/) {
+                    line=substr($0,RSTART,RLENGTH)
+                    split(line,fields," ")
+                    if (fields[2]!=prev) print line
+                }' "$serial" >/run/report
+            if [[ -s /run/report ]]; then break; fi
+        fi
+        if (( SECONDS - start >= next )); then
+            progress "$((SECONDS - start))"
+            [[ $(v domstate "$name") == running ]]
+            next=$((next+60))
+        fi
         sleep 1
     done
-    grep -aoE 'STRIX-GUEST-READY [0-9a-f-]{36} [[:alnum:]_.-]+' "$serial" > /run/report
+    if [[ ! -s /run/report ]]; then
+        progress "$((SECONDS - start))"
+        echo "No new guest boot ID on the $stage boot" >&2
+        false
+    fi
     cat /run/report
     current=$(awk '{print $2}' /run/report)
-    [[ $current =~ ^[0-9a-f-]{36}$ && $current != "$previous" ]]
+    [[ $current =~ ^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$ && $current != "$previous" ]]
     previous=$current
     v shutdown "$name"
     for _ in {1..60}; do if [[ $(v domstate "$name") == 'shut off' ]]; then break; fi; sleep 1; done
