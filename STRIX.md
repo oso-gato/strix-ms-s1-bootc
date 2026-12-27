@@ -196,7 +196,16 @@ validation. A disconnected login resumes on the next normal connection or
 with `host-setup`. Confirm private SSH over Tailscale before relying on it.
 For Cockpit, set a local password
 with `sudo passwd core` and forward the loopback port over SSH. Do not
-expose 9090 on the LAN or internet.
+expose 9090 on the LAN or internet. On the Mac, keep this tunnel open
+and use `http://127.0.0.1:9090` in the local browser. Confirm the SSH host
+key before signing in. If managed SSH disallows forwarding, use the
+verified LAN SSH connection for this tunnel.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9090:127.0.0.1:9090 core@TAILSCALE_IP
+```
+
+In a separate SSH session on Strix, check the installed system.
 
 ```sh
 sudo bootc status

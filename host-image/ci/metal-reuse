@@ -128,6 +128,16 @@ for mode in create recover; do
     grep -q 'Permission denied (publickey' denied || { cat denied; exit 1; }
     echo 'PASS fresh operator key works and the obsolete key is refused'
     ssh_lab 'echo "Rehearsal for $(hostname) - $(systemd-detect-virt --vm) - $(getenforce)"; lsblk -dno NAME,SERIAL /dev/nvme*n1; sudo /usr/local/libexec/strix-data status'
+    # Run the workstation's read-only comparison on genuine lsblk output
+    # from the mounted NVMe filesystems. Only synthetic serials are used.
+    ssh_lab 'lsblk -bJ -o NAME,PATH,SERIAL,TYPE,RM,RO,SIZE,LOG-SEC,PTTYPE,PARTN,PARTLABEL,FSTYPE,LABEL,UUID,START,MOUNTPOINTS,FSAVAIL' |
+        (cd "$repo/coreos" && python3 -B -c '
+import json, sys
+from inspect_strix import review
+from strix_usb import drive_id
+review(json.load(sys.stdin), {"system": drive_id("STRIX_SYSTEM"), "data": drive_id("STRIX_DATA")})
+')
+    echo "PASS $mode mounted XFS disk inspection using the workstation reader"
     ssh_lab bash -seu -- "$mode" <"$ci/guest-strix-volumes"
     reuse_agent
     ssh_lab codex-box image | cmp - agent-before-reset

@@ -23,7 +23,8 @@ test artifact. Use the [Strix guide](STRIX.md) for preparation and the
 The previous [system](https://github.com/oso-gato/strix-ms-s1-bootc/tree/24831158ae369bcf06456dffa63a6a715415a573)
 remains available for reference. Its original frozen REQUIREMENTS,
 HARDWARE, BUILD-SPEC and CHANGELOG records describe that generation.
-Use the linked Strix guide for this CoreOS candidate.
+Use the [image guide](host-image/README.md) for the current recipe and
+[validation record](host-image/VALIDATION.md) for test results.
 
 ## Operator shortcuts
 
