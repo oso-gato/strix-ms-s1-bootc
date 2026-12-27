@@ -7,10 +7,14 @@ set -Eeuo pipefail
 name=strix-stock-guest
 dir=/var/lib/libvirt/images
 disk=$dir/$name.qcow2
-serial=/var/log/libvirt/qemu/$name-serial.log
+# ttyS0 belongs to the firmware, kernel console and login prompt.
+# Give the checks a separate port with no login service or terminal resets.
+console=/var/log/libvirt/qemu/$name-console.log
+serial=/var/log/libvirt/qemu/$name-probe.log
 v() { virsh -c qemu:///system "$@"; }
-[[ -s $disk && ! -L $disk && ! -e /etc/libvirt/qemu/$name.xml && ! -e $serial && ! -L $serial ]]
-trap 'echo "Nested KVM test failed at line $LINENO"; v domstate "$name" || :; tail -30 "$serial" || :; tail -20 "/var/log/libvirt/qemu/$name.log" || :; journalctl -b -g "avc:.*denied" --no-pager -n 6 || :' ERR
+[[ -s $disk && ! -L $disk && ! -e /etc/libvirt/qemu/$name.xml &&
+   ! -e $console && ! -L $console && ! -e $serial && ! -L $serial ]]
+trap 'echo "Nested KVM test failed at line $LINENO"; v domstate "$name" || :; tail -15 "$serial" || :; tail -20 "$console" || :; tail -20 "/var/log/libvirt/qemu/$name.log" || :; journalctl -b -g "avc:.*denied" --no-pager -n 6 || :' ERR
 qemu-img check -q "$disk"
 qemu-img resize -q -f qcow2 "$disk" 20G
 v net-info default
@@ -27,8 +31,8 @@ After=network-online.target
 Type=oneshot
 StandardOutput=tty
 StandardError=inherit
-TTYPath=/dev/ttyS0
-ExecStart=/usr/bin/bash -ec 'echo STRIX-GUEST-START; cat /proc/sys/kernel/random/boot_id; uname -r; test -e /run/ostree-booted; test -d /sys/firmware/efi; getenforce | grep -Fx Enforcing; test -c /dev/tpmrm0; grep -x 2 /sys/class/tpm/tpm0/tpm_version_major; ip -4 route show default | grep "default via"; echo STRIX-GUEST-READY "$(cat /proc/sys/kernel/random/boot_id)" "$(uname -r)"'
+TTYPath=/dev/ttyS1
+ExecStart=/usr/bin/bash -ec 'echo STRIX-GUEST-START; cat /proc/sys/kernel/random/boot_id; uname -r; test -e /run/ostree-booted; echo OSTree; test -d /sys/firmware/efi; echo UEFI; getenforce | grep -Fx Enforcing; test -c /dev/tpmrm0; echo TPM; grep -x 2 /sys/class/tpm/tpm0/tpm_version_major; ip -4 route show default | grep "default via"; echo STRIX-GUEST-READY "$(cat /proc/sys/kernel/random/boot_id)" "$(uname -r)" END'
 [Install]
 WantedBy=multi-user.target
 UNIT
@@ -52,7 +56,8 @@ cat >/run/probe.xml <<EOF
     <interface type="network"><source network="default"/><model type="virtio"/></interface>
     <rng model="virtio"><backend model="random">/dev/urandom</backend></rng>
     <tpm model="tpm-crb"><backend type="emulator" version="2.0"/></tpm>
-    <serial type="file"><source path="$serial" append="on"/><target port="0"/></serial>
+    <serial type="file"><source path="$console" append="on"/><target port="0"/></serial>
+    <serial type="file"><source path="$serial" append="on"/><target port="1"/></serial>
   </devices>
 </domain>
 EOF
@@ -62,10 +67,11 @@ id=$(v domuuid "$name")
 # accept the first boot's readiness line as evidence for the second.
 # Use the same CPU mode as the KVM recovery guest on this one worker.
 progress() {
-    echo "$stage boot: $1 s, $(stat -c %s "$serial" 2>/dev/null || echo 0) bytes on the console"
+    echo "$stage boot: $1 s, $(stat -c %s "$console" 2>/dev/null || echo 0) bytes on the console"
     v domstats "$name" --state --cpu-total --block |
         grep -E 'state.state|cpu.time|block.[0-9]+.(rd|wr).bytes' || :
     v qemu-monitor-command "$name" '{"execute":"query-status"}' | jq -c '.return' || :
+    if [[ -s $console ]]; then tail -3 "$console"; fi
     if [[ -s $serial ]]; then tail -4 "$serial"; fi
 }
 previous=
@@ -74,14 +80,14 @@ for stage in first second; do
     v qemu-monitor-command "$name" '{"execute":"query-kvm"}' | jq -e '.return.enabled == true'
     v qemu-monitor-command "$name" '{"execute":"query-tpm"}' | jq -e '.return[0].model == "tpm-crb"'
     # Several layers of virtualization can make wall time much
-    # longer than guest time. Allow up to nine minutes per cold boot.
+    # longer than guest time. Bound each boot to twelve minutes.
     start=$SECONDS
     next=60
     : >/run/report
-    while (( SECONDS - start < 540 )); do
+    while (( SECONDS - start < 720 )); do
         if [[ -s $serial ]]; then
             LC_ALL=C awk -v prev="$previous" '
-                match($0, /STRIX-GUEST-READY [0-9a-f-]{36} [[:alnum:]_.-]+/) {
+                match($0, /^STRIX-GUEST-READY [0-9a-f-]{36} [[:alnum:]_.-]+ END[[:space:]]*$/) {
                     line=substr($0,RSTART,RLENGTH)
                     split(line,fields," ")
                     if (fields[2]!=prev) print line
