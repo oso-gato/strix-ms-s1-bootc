@@ -122,3 +122,15 @@ jobs:
           STRIX_RAW_ARCHIVE: ${{ runner.temp }}/fedora-strix.oci.tar
           STRIX_TESTCONTROL: ${{ runner.temp }}/testnet/testcontrol
         run: ci/test-strix
+  apple:
+    if: github.repository == 'oso-gato/strix-ms-s1-bootc' && contains(github.event.head_commit.message, '[apple]')
+    runs-on: macos-26
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify Apple OpenSSH with two local Tailscale nodes
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: ci/verify-apple

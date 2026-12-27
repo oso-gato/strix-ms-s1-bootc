@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Temporary lab for the SSH client shipped on macOS. All three processes
+# run as the hosted worker with private sockets and in-memory node state.
+set -euo pipefail
+[[ ${RUNNER_KIND:-} == github-hosted && $(uname -s) == Darwin && $EUID != 0 ]]
+umask 077
+lab=$(mktemp -d /tmp/strix-apple.XXXXXXXX)
+control='' client='' server=''
+cleanup() {
+    for pid in "$server" "$client" "$control"; do
+        if [[ $pid ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; fi
+    done
+    rm -r -- "$lab"
+}
+trap cleanup EXIT
+operator=$(id -un)
+[[ $operator =~ ^[a-zA-Z][a-zA-Z0-9_-]{0,30}$ ]]
+# Use the ephemeral account with no changes to users, SSH or system networking.
+sed "s/\"core\": \"core\"/\"$operator\": \"$operator\"/" ci/controller.go >"$lab/isolated.go"
+cd "$lab"
+mkdir cli srv home
+export GOTOOLCHAIN=go1.27.4+auto GOSUMDB=sum.golang.org CGO_ENABLED=1
+go version
+module=$(go mod download -json tailscale.com@v1.106.6)
+module_dir=$(jq -er 'select(.Sum=="h1:B74p2QKw74hoeP8ZMTW33+xxdfD81ZA6IQrC5pWStM4=") | .Dir' <<<"$module")
+(
+  cd "$module_dir"
+  go build -mod=readonly -trimpath -ldflags='-s -w' -o "$lab/coordinator" "$lab/isolated.go"
+  go build -mod=readonly -trimpath -ldflags='-s -w' -o "$lab/" tailscale.com/cmd/tailscale tailscale.com/cmd/tailscaled
+)
+sw_vers -productVersion
+/usr/bin/ssh -V
+# Limit inheritance to the test settings. No external Tailscale account.
+clean=(env -i HOME="$lab/home" PATH="/usr/bin:/usr/sbin:/bin:/sbin" USER="$operator" TMPDIR="$lab"
+       TS_PANIC_IF_HIT_MAIN_CONTROL=1 TS_DEBUG_NEVER_DIRECT_UDP=1 TS_DISABLE_PORTMAPPER=1
+       TS_NETCHECK_GENERATE_204_URL=http://127.0.0.1:9911/generate_204)
+"${clean[@]}" "$lab/coordinator" >control.log 2>&1 &
+control=$!
+for ((i=0;i<60;i++)); do grep -q 'listening on' control.log && break; sleep 0.2; done
+grep -q 'listening on' control.log
+kill -0 "$control"
+flags=(--tun=userspace-networking --state=mem: --no-logs-no-support --port=0)
+"${clean[@]}" "$lab/tailscaled" "${flags[@]}" --statedir="$lab/cli" --socket="$lab/cli.sock" >cli.log 2>&1 &
+client=$!
+"${clean[@]}" "$lab/tailscaled" "${flags[@]}" --statedir="$lab/srv" --socket="$lab/srv.sock" >srv.log 2>&1 &
+server=$!
+for side in cli srv; do
+    for ((i=0;i<60;i++)); do [[ -S $lab/$side.sock ]] && break; sleep 0.2; done
+    if [[ ! -S $lab/$side.sock ]]; then tail -6 "$side.log"; exit 1; fi
+    "${clean[@]}" "$lab/tailscale" --socket="$lab/$side.sock" up --login-server=http://127.0.0.1:9911 \
+        --hostname="lab-$side" --accept-dns=false --timeout=45s
+done
+"${clean[@]}" "$lab/tailscale" --socket="$lab/srv.sock" set --ssh=true
+addr=$("${clean[@]}" "$lab/tailscale" --socket="$lab/srv.sock" ip -4)
+[[ $addr =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+cmd=("${clean[@]}" /usr/bin/ssh -F /dev/null -T -o IdentityFile=none -o IdentityAgent=none
+     -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PubkeyAuthentication=no
+     -o GSSAPIAuthentication=no -o HostbasedAuthentication=no -o BatchMode=yes -o ConnectTimeout=10
+     -o "UserKnownHostsFile=$lab/hosts" -o GlobalKnownHostsFile=/dev/null
+     -o "ProxyCommand=$lab/tailscale --socket=$lab/cli.sock nc %h %p")
+for ((i=0;i<5;i++)); do
+    if "${cmd[@]}" -v -o StrictHostKeyChecking=accept-new "$operator@$addr" 'id -un' >out 2>client.log; then break; fi
+    sleep 2
+done
+if ! grep -Fxq "$operator" out; then
+    tail -9 client.log
+    grep -iE 'ssh:|error|denied|fatal' srv.log |tail -10 || :
+    exit 1
+fi
+grep -Fq 'using "none"' client.log
+echo 'PASS Apple OpenSSH authenticated to a local Tailscale SSH server without a client key, agent or password'
+"${cmd[@]}" -o StrictHostKeyChecking=yes -tt "$operator@$addr" 'test -t 0 && test -t 1 && test -t 2' </dev/null
+echo 'PASS Apple OpenSSH reconnected with a pinned host key and opened a terminal'
+if "${cmd[@]}" -o StrictHostKeyChecking=yes "root@$addr" true >/dev/null 2>&1; then exit 1; fi
+echo 'PASS the isolated SSH policy refused root'
