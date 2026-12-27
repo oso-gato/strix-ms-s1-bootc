@@ -73,5 +73,6 @@ jobs:
           python3 -V
           python3 -B tests/strix-usb.py
           python3 -B tests/usb-macos.py
+          python3 -B tests/inspection.py
           if [[ "$RUNNER_OS" == Linux ]]; then host-image/tests/run; fi
 

@@ -7,6 +7,26 @@ slot to data. The installer selects by registered identity and capacity.
 Enumeration order, slot number and filesystem labels alone cannot select
 the system disk.
 
+## Check the running host
+
+Use the trusted SSH name for the **currently running** Strix installation
+from a Mac or Linux workstation. Leave the pipe intact. The disk inventory
+contains serials. The local reader matches them in memory to the private
+inventory and prints roles, sizes, mounts and free space when reported.
+No physical disk information is uploaded. To verify the inventory, it
+reads the same two GitHub records and public SSH keys as the USB tool.
+
+```sh
+ssh -T core@STRIX_ADDRESS 'lsblk -bJ -o NAME,PATH,SERIAL,TYPE,RM,RO,SIZE,LOG-SEC,PTTYPE,PARTN,PARTLABEL,FSTYPE,LABEL,UUID,START,MOUNTPOINTS,FSAVAIL' | python3 -B coreos/inspect_strix.py --inventory OWNER/REPOSITORY
+```
+
+A failure here calls for a local review. Do not reset or repartition to
+make this check pass. For a blank SSD, three volumes, changed UUIDs or a
+different home location, prepare a separate migration plan. A match still
+requires verified backups, the right firmware boot order, healthy
+filesystems and a trusted retained home. Confirm the guest XML, UEFI and
+TPM state too.
+
 ## What is on each disk
 
 These are installer specifications. The physical machine still needs a

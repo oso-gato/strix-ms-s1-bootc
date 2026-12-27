@@ -19,6 +19,25 @@ The [two-drive rehearsal](host-image/VALIDATION.md#strix-recovery-on-two-drives)
 covers booting from USB, installation, restart on NVMe and recovery of
 Linux guests and Podman volumes. Physical Strix hardware remains unverified.
 
+## Check the machine before resetting it
+
+Use your existing trusted SSH host name from a Mac or Linux workstation.
+These two checks are read-only. They are available before any release.
+On the current host the account name may differ from `core`.
+
+```sh
+ssh -T core@STRIX_ADDRESS 'bash -s' < coreos/inspect-ports
+python3 -B coreos/strix_usb.py --inventory OWNER/REPOSITORY --check --reuse-data
+```
+
+The first report shows the Ethernet interfaces Linux sees, driver,
+negotiated speed and bond membership. Test one cable in each socket in
+turn from a local console. Extra adapters are listed alongside onboard
+ports. Firmware-disabled hardware or a missing driver can hide a port.
+The second check reads the private inventory and public key list. It
+does not contact the machine. To check the actual mounted filesystems
+follow [the disk inspection steps](STRIX-STORAGE.md#check-the-running-host).
+
 ## One command on the Mac
 
 Once the signed release exists, use the trusted Strix checkout for
@@ -29,10 +48,13 @@ Distrobox, virtualization or root shell is needed to generate the ISO.
 
 Substitute your private inventory's `OWNER/REPOSITORY`. Insert one
 expendable 4–128 GB removable USB stick and disconnect other external
-drives. The program asks before writing anything to a device.
+drives. This example assumes the existing data disk passed inspection
+and you have verified the backups. Omit `--reuse-data` for an isolated
+install that leaves the secondary drive offline. The program asks before
+writing anything to a device.
 
 ```sh
-python3 -B coreos/strix_usb.py --inventory OWNER/REPOSITORY --flash
+python3 -B coreos/strix_usb.py --inventory OWNER/REPOSITORY --flash --reuse-data
 ```
 
 1. Select a public key matching the fingerprint in your SSH client.
@@ -55,8 +77,7 @@ python3 -B coreos/strix_usb.py --inventory OWNER/REPOSITORY --flash
   disk records and count matching public SSH keys. Add `--lacp` to check
   the two recorded ports. This works before a signed release exists. It
   reads no devices, prints no serials or keys, and creates no ISO.
-  The check confirms what the inventory says. Only the live installer
-  can check the actual NVMe device.
+  The live installer checks the actual NVMe again before writing.
 - **Trusted reuse** · `--reuse-data` requires the exact four-partition
   Strix XFS layout. It checks identity, partitions and filesystems again
   at boot, then uses the existing home, container storage, VM state and
@@ -187,7 +208,9 @@ and run representative GPU and NPU workloads before accepting the hardware.
 The two rear RJ45 sockets are the only built-in wired ports. The
 [hardware record](https://github.com/oso-gato/strix-ms-s1-bootc/blob/24831158ae369bcf06456dffa63a6a715415a573/HARDWARE.md)
 identifies two Realtek RTL8127A controllers. Each can negotiate 1, 2.5, 5
-or 10 Gb/s with a compatible switch and cable. Both are independent by
+or 10 Gb/s with a compatible switch and cable. See the kernel's
+[RTL8127 support](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/net/ethernet/realtek/r8169_main.c#L6637-L6644).
+Both are independent by
 default. **Start with one cable and DHCP.** No LACP group is needed.
 
 On this candidate, run `sudo strix-network status` for detected adapters,
@@ -243,9 +266,11 @@ No Tailscale API key or tailnet policy is stored on the USB.
 
 ## Virtual machines
 
-KVM gives the guest accelerated CPU execution. QEMU supplies the virtual
-machine and devices. Libvirt manages those QEMU processes, definitions,
-networks and disk pools for Cockpit. Keep the three together for this host.
+On Strix, Cockpit calls libvirt, which starts QEMU with KVM acceleration.
+Libvirt manages VM definitions, virtual networks and storage pools. QEMU
+supplies the guest's virtual devices. KVM lets QEMU run guest instructions
+directly on the AMD CPU using SVM. Software CPU emulation also works but is
+slower. Keep all three for this host.
 
 | Item | When you need it |
 |---|---|

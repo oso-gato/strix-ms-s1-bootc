@@ -1,0 +1,36 @@
+#!/usr/bin/bash
+# Stream to the installed Linux host with ssh -T ... 'bash -s'.
+# Read sysfs only. Do not print addresses, serials or Wi-Fi profiles.
+set -euo pipefail
+export LC_ALL=C
+net=/sys/class/net
+count=0
+found=0
+for dev in "$net"/*; do
+    [[ -d $dev/device && ! -d $dev/wireless && ! -e $dev/phy80211 &&
+       -r $dev/type && $(<"$dev/type") == 1 ]] || continue
+    name=${dev##*/}
+    [[ $name =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || name=unknown
+    count=$((count+1))
+    controller=other
+    if [[ -r $dev/device/vendor && -r $dev/device/device &&
+          $(<"$dev/device/vendor") == 0x10ec && $(<"$dev/device/device") == 0x8127 ]]; then
+        controller=RTL8127
+        found=$((found+1))
+    fi
+    driver=$(readlink "$dev/device/driver" || :)
+    driver=${driver##*/}
+    [[ $driver =~ ^[A-Za-z0-9_.-]+$ ]] || driver=unknown
+    speed=$(cat "$dev/speed" 2>/dev/null || :)
+    if [[ $speed =~ ^[1-9][0-9]*$ ]]; then speed="$speed Mb/s"; else speed="speed unknown"; fi
+    if [[ $(cat "$dev/carrier" 2>/dev/null || :) == 1 ]]; then link=up; else link="no carrier"; fi
+    group="no bond"
+    if [[ -d $dev/master/bonding ]]; then group=bonded; fi
+    printf '%s · %s · %s · %s · %s · %s\n' "$name" "$controller" "$driver" "$link" "$speed" "$group"
+done
+printf 'Linux sees %d wired interface(s) with a device, including %d RTL8127.\n' "$count" "$found"
+echo 'This includes add-on adapters and excludes devices without a network driver.'
+if (( found != 2 )); then
+    echo 'Check the hardware and driver locally before considering bonding.' >&2
+    exit 1
+fi

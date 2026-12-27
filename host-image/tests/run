@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$(realpath "$0")")/.."
 shellcheck ci/{check-handoff,metal-install,save-archive,metal-ignition,test-strix,check-pair,import-fcos,check-tools,check-commands,check-dev-commands,build,publish,test-image,boot-raw,guest-raw,build-controller,test-tailnet,test-roles,usb-media,metal-reuse,fixture-strix-data,guest-strix-*} strix/{install-hardware,install-cockpit,rootfs/usr/bin/strix-check,rootfs/usr/libexec/fedora-strix-image}
-shellcheck ../coreos/{host-setup,firstboot,strix-install,strix-join,strix-data,strix-network,strix-tailnet,strix-live.sh}
+shellcheck ../coreos/{host-setup,firstboot,strix-install,strix-join,strix-data,strix-network,strix-tailnet,inspect-ports,strix-live.sh}
 command -v jq >/dev/null
 grep -Fxq 'ListenStream=127.0.0.1:9090' strix/rootfs/etc/systemd/system/cockpit.socket.d/10-loopback.conf
 grep -Fxq 'ListenStream=' strix/rootfs/etc/systemd/system/cockpit.socket.d/10-loopback.conf
@@ -21,3 +21,4 @@ python3 -B tests/hardware.py
 python3 -B tests/data.py
 python3 -B tests/network.py
 python3 -B tests/tailnet.py
+python3 -B ../tests/host-setup.py

@@ -24,3 +24,20 @@ The previous [system](https://github.com/oso-gato/strix-ms-s1-bootc/tree/2483115
 remains available for reference. Its original frozen REQUIREMENTS,
 HARDWARE, BUILD-SPEC and CHANGELOG records describe that generation.
 Use the linked Strix guide for this CoreOS candidate.
+
+## Operator shortcuts
+
+Use the [read-only checks](STRIX.md#check-the-machine-before-resetting-it)
+on the previous installation. After installing this image, use these
+commands from a local console. See [Ethernet](STRIX.md#ethernet) and
+[Tailscale](STRIX.md#tailscale) before changing access.
+
+| Control | Inspect | Enable | Disable |
+|---|---|---|---|
+| Ethernet bonding | `sudo strix-network status` | `sudo strix-network on` | `sudo strix-network off` |
+| Tailscale SSH | `sudo strix-tailnet status` | `sudo strix-tailnet ssh on` | `sudo strix-tailnet ssh off` |
+| Offer an exit node | `sudo strix-tailnet status` | `sudo strix-tailnet exit on` | `sudo strix-tailnet exit off` |
+
+All three options default to off. Key-based OpenSSH already works on the
+private address after enrollment. Ethernet changes take effect on restart.
+Match the switch to the selected mode first.

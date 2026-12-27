@@ -25,6 +25,7 @@ jobs:
         run: |
           python3 -B tests/strix-usb.py
           python3 -B tests/usb-macos.py
+          python3 -B tests/inspection.py
   preview:
     if: github.event_name == 'pull_request'
     needs: test
