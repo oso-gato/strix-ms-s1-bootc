@@ -32,6 +32,15 @@ jobs:
           python3 -B tests/strix-usb.py
           python3 -B tests/usb-macos.py
           python3 -B tests/inspection.py
+      - name: Check the Codex package hierarchy and verify release fallback offline
+        working-directory: .
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y bubblewrap
+          fixture=$(sudo mktemp -d)
+          trap 'sudo rm -r -- "$fixture"' EXIT
+          git archive HEAD install-codex.sh tests/packages.sh | sudo tar --no-same-owner -xf - -C "$fixture"
+          sudo "$fixture/tests/packages.sh"
   preview:
     if: github.event_name == 'pull_request'
     needs: test
@@ -92,6 +101,7 @@ jobs:
           STRIX_RAW_OUTPUT: ${{ runner.temp }}/metal
           STRIX_TEST_BROWSER: "1"
           STRIX_TEST_COMMANDS: "1"
+          STRIX_TEST_UEFI_GUEST: "1"
         run: ci/test-strix
       - name: Publish tested changes or explicitly renew recovery media
         env:

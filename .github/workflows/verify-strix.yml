@@ -8,6 +8,30 @@ defaults:
   run:
     working-directory: host-image
 jobs:
+  test:
+    if: github.repository == 'oso-gato/strix-ms-s1-bootc' && contains(github.event.head_commit.message, '[checks]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: tests/run
+      - name: Check Strix Ignition and offline media preparation
+        working-directory: .
+        run: |
+          python3 -B tests/strix-usb.py
+          python3 -B tests/usb-macos.py
+          python3 -B tests/inspection.py
+      - name: Check the Codex package hierarchy and verify release fallback offline
+        working-directory: .
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y bubblewrap
+          fixture=$(sudo mktemp -d)
+          trap 'sudo rm -r -- "$fixture"' EXIT
+          git archive HEAD install-codex.sh tests/packages.sh | sudo tar --no-same-owner -xf - -C "$fixture"
+          sudo "$fixture/tests/packages.sh"
   controller:
     if: github.repository == 'oso-gato/strix-ms-s1-bootc' && contains(github.event.head_commit.message, '[controller]')
     runs-on: ubuntu-24.04
