@@ -49,6 +49,7 @@ jobs:
           STRIX_RAW_ARCHIVE: ${{ runner.temp }}/fedora-strix.oci.tar
           STRIX_TESTCONTROL: ${{ runner.temp }}/testnet/testcontrol
           STRIX_INSTALL_TRIAL: "1"
+          STRIX_TEST_UEFI_GUEST: "1"
           STRIX_TEST_HANDOFF: "1"
           STRIX_RAW_OUTPUT: ${{ runner.temp }}/metal
           STRIX_USB_OUTPUT: ${{ runner.temp }}/usb
