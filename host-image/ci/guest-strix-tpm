@@ -7,14 +7,14 @@ set -Eeuo pipefail
 name=strix-stock-guest
 dir=/var/lib/libvirt/images
 disk=$dir/$name.qcow2
-# ttyS0 belongs to the firmware, kernel console and login prompt.
-# Give the checks a separate port with no login service or terminal resets.
-console=/var/log/libvirt/qemu/$name-console.log
+# Keep the stock guest headless. ISA serial writes are expensive under
+# nested KVM, and a login prompt can reset a console mid-report.
+# The virtio channel below is reserved for the guest's test service.
 serial=/var/log/libvirt/qemu/$name-probe.log
 v() { virsh -c qemu:///system "$@"; }
 [[ -s $disk && ! -L $disk && ! -e /etc/libvirt/qemu/$name.xml &&
-   ! -e $console && ! -L $console && ! -e $serial && ! -L $serial ]]
-trap 'echo "Nested KVM test failed at line $LINENO"; v domstate "$name" || :; tail -15 "$serial" || :; tail -20 "$console" || :; tail -20 "/var/log/libvirt/qemu/$name.log" || :; journalctl -b -g "avc:.*denied" --no-pager -n 6 || :' ERR
+   ! -e $serial && ! -L $serial ]]
+trap 'echo "Nested KVM test failed at line $LINENO"; v domstate "$name" || :; tail -15 "$serial" || :; tail -20 "/var/log/libvirt/qemu/$name.log" || :; journalctl -b -g "avc:.*denied" --no-pager -n 6 || :' ERR
 qemu-img check -q "$disk"
 qemu-img resize -q -f qcow2 "$disk" 20G
 v net-info default
@@ -29,10 +29,16 @@ Wants=network-online.target
 After=network-online.target
 [Service]
 Type=oneshot
-StandardOutput=tty
-StandardError=inherit
-TTYPath=/dev/ttyS1
-ExecStart=/usr/bin/bash -ec 'echo STRIX-GUEST-START; cat /proc/sys/kernel/random/boot_id; uname -r; test -e /run/ostree-booted; echo OSTree; test -d /sys/firmware/efi; echo UEFI; getenforce | grep -Fx Enforcing; test -c /dev/tpmrm0; echo TPM; grep -x 2 /sys/class/tpm/tpm0/tpm_version_major; ip -4 route show default | grep "default via"; echo STRIX-GUEST-READY "$(cat /proc/sys/kernel/random/boot_id)" "$(uname -r)" END'
+ExecStart=:/usr/bin/bash -ec '\
+    port=/dev/virtio-ports/org.oso-gato.strix.probe.0; \
+    for _ in {1..30}; do test -c "$port" && break; sleep 1; done; \
+    test -c "$port"; exec >"$port" 2>&1; \
+    echo STRIX-GUEST-START; cat /proc/sys/kernel/random/boot_id; uname -r; \
+    test -e /run/ostree-booted; echo OSTree; test -d /sys/firmware/efi; echo UEFI; \
+    getenforce | grep -Fx Enforcing; test -c /dev/tpmrm0; echo TPM; \
+    grep -x 2 /sys/class/tpm/tpm0/tpm_version_major; \
+    ip -4 route show default | grep "default via"; \
+    echo STRIX-GUEST-READY "$(cat /proc/sys/kernel/random/boot_id)" "$(uname -r)" END'
 [Install]
 WantedBy=multi-user.target
 UNIT
@@ -56,22 +62,24 @@ cat >/run/probe.xml <<EOF
     <interface type="network"><source network="default"/><model type="virtio"/></interface>
     <rng model="virtio"><backend model="random">/dev/urandom</backend></rng>
     <tpm model="tpm-crb"><backend type="emulator" version="2.0"/></tpm>
-    <serial type="file"><source path="$console" append="on"/><target port="0"/></serial>
-    <serial type="file"><source path="$serial" append="on"/><target port="1"/></serial>
+    <channel type="file">
+      <source path="$serial" append="on"/>
+      <target type="virtio" name="org.oso-gato.strix.probe.0"/>
+    </channel>
   </devices>
 </domain>
 EOF
 v define /run/probe.xml
 id=$(v domuuid "$name")
-# Keep a single serial stream for virtlogd across cold boots. Never
+# Keep one virtio channel log across cold boots. Never
 # accept the first boot's readiness line as evidence for the second.
 # Use the same CPU mode as the KVM recovery guest on this one worker.
 progress() {
-    echo "$stage boot: $1 s, $(stat -c %s "$console" 2>/dev/null || echo 0) bytes on the console"
+    echo "$stage boot: $1 s, $(stat -c %s "$serial" 2>/dev/null || echo 0) bytes on the test channel"
     v domstats "$name" --state --cpu-total --block |
         grep -E 'state.state|cpu.time|block.[0-9]+.(rd|wr).bytes' || :
     v qemu-monitor-command "$name" '{"execute":"query-status"}' | jq -c '.return' || :
-    if [[ -s $console ]]; then tail -3 "$console"; fi
+    v domifaddr "$name" --source lease || :
     if [[ -s $serial ]]; then tail -4 "$serial"; fi
 }
 previous=

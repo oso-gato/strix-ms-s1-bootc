@@ -53,7 +53,7 @@ jobs:
   usb:
     if: github.repository == 'oso-gato/strix-ms-s1-bootc' && contains(github.event.head_commit.message, '[usb]')
     runs-on: ubuntu-24.04
-    timeout-minutes: 58
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
