@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# This stage verifies the filesystem with no network, writable OS, or host bus.
+# Service activation and PAM login run on the booted OS in ci/test-strix.
+set -euo pipefail
+[[ $# == 2 && $1 == localhost/oso-gato/strix:test && $2 =~ ^[1-9][0-9]{0,14}$ ]]
+profile=${1##*/}
+timeout 120 podman run --rm -i --pull=never --read-only --network=none --cap-drop=all \
+    "$1" bash -seu -- "$2" "${profile%:test}" <<'CHECK'
+set -o pipefail
+trap 'echo "Filesystem check failed at line $LINENO" >&2' ERR
+[[ $(cat "/usr/share/fedora-$2/sequence") == "$1" ]]
+# An unbooted OCI filesystem does not expose /sysroot/ostree. Check all
+# installed page manifests here, test login in the guest.
+for package in cockpit-system cockpit-files cockpit-podman cockpit-networkmanager cockpit-selinux cockpit-ostree; do
+    echo "Checking $package page manifests"
+    pages=$(rpm -ql "$package" | grep -E '^/usr/share/cockpit/[^/]+/manifest\.json$')
+    while read -r manifest; do
+        jq -e 'type == "object"' "$manifest" >/dev/null
+    done <<<"$pages"
+done
+test -x /usr/libexec/cockpit-session
+test -x "/usr/libexec/fedora-$2-image"
+[[ $(systemctl --root=/ is-enabled zincati.service) == masked ]]
+[[ $(systemctl --root=/ is-enabled bootc-fetch-apply-updates.timer) == masked ]]
+systemctl --root=/ is-enabled cockpit.socket
+systemctl --root=/ is-enabled "fedora-$2-image.timer"
+systemctl --root=/ is-enabled tailscaled.service
+test ! -e /var/lib/tailscale/tailscaled.state
+
+# Use the installed daemon and CLI with a private socket, no TUN, no
+# credentials, and no persistent identity. Host networking needs a VM.
+lab=$(mktemp -d /run/tailscale-check.XXXXXX)
+tailscaled --tun=userspace-networking --state=mem: --statedir="$lab" --no-logs-no-support \
+    --socket="$lab/tailscaled.sock" >"$lab/daemon.log" 2>&1 &
+pid=$!
+for _ in {1..40}; do
+    if [[ -S $lab/tailscaled.sock ]] &&
+       /usr/bin/tailscale --socket="$lab/tailscaled.sock" status --json |
+       jq -e '.BackendState == "NeedsLogin"' >/dev/null; then break; fi
+    kill -0 "$pid" || break
+    sleep 0.25
+done
+/usr/bin/tailscale --socket="$lab/tailscaled.sock" status --json |
+    jq -e '.BackendState == "NeedsLogin"' >/dev/null || { cat "$lab/daemon.log" >&2; exit 1; }
+kill "$pid"
+wait "$pid" || true
+echo 'PASS Cockpit package manifests and native Tailscale without enrollment'
+CHECK

@@ -1,0 +1,57 @@
+#!/usr/bin/bash
+# Strix only. Boot media creates a digest-pinned installation.
+set -euo pipefail
+export PATH=/usr/bin:/usr/sbin
+profile=strix
+sequence_file=/usr/share/fedora-strix/sequence
+hold=/var/lib/fedora-strix-image.hold
+repository=ghcr.io/oso-gato/strix-coreos
+workflow=https://github.com/oso-gato/strix-ms-s1-bootc/.github/workflows/images.yml@refs/heads/main
+# Official Cosign v3.1.6, linux/amd64
+verifier=ghcr.io/sigstore/cosign/cosign@sha256:513fd126c4287646111bd8e40c52ec2f49d81e7a1021ee09cef3e456c359812e
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+[[ $# == 1 && $1 == @(update|check) ]] || fail 'Use update or check.'
+[[ $EUID == 0 && $(uname -m) == x86_64 && -e /run/ostree-booted && ! -e /run/ostree-live ]] ||
+    fail 'Use the installed x86-64 CoreOS host.'
+# shellcheck disable=SC1091
+source /usr/lib/os-release
+[[ $ID == fedora && $VARIANT_ID == coreos && $(getenforce) == Enforcing ]] || fail 'Require enforcing CoreOS.'
+exec 9>/run/fedora-strix-image.lock
+flock -n 9 || fail 'An update is already running.'
+status=$(bootc status --json)
+booted=$(jq -er '.status.booted.image.image.image' <<<"$status")
+current=$(jq -er '.status.booted.image.imageDigest' <<<"$status")
+[[ $current =~ ^sha256:[0-9a-f]{64}$ && $booted == "$repository@$current" ]] ||
+    fail 'This updater requires the signed Strix CoreOS deployment.'
+[[ -r $sequence_file ]] || fail 'Missing release sequence.'
+read -r sequence <"$sequence_file"
+[[ $sequence =~ ^[1-9][0-9]{0,14}$ ]] || fail 'Invalid local release sequence.'
+if [[ -e $hold && $1 == update ]]; then echo 'Updates paused.'; exit 0; fi
+if ! jq -e '.status.staged == null and .spec.bootOrder != "rollback"' <<<"$status" >/dev/null; then
+    echo 'An update or rollback is pending. Check bootc status before rebooting.'
+    [[ $1 == update ]] && exit 0
+    exit 1
+fi
+# Resolve once. Both signature verification and installation consume this exact digest.
+digest="sha256:$(skopeo inspect --retry-times=3 --raw "docker://$repository:stable" | sha256sum | cut -d' ' -f1)"
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'Invalid manifest digest.'
+target=$repository@$digest
+if [[ $digest == "$current" ]]; then echo "Already current at $digest"; exit 0; fi
+podman run --pull=missing --rm --read-only --cap-drop=all --security-opt=no-new-privileges \
+    --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m --env HOME=/tmp "$verifier" \
+    verify --certificate-identity "$workflow" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --annotations "profile=$profile" "$target" >/dev/null
+candidate=$(skopeo inspect --retry-times=3 --config "docker://$target" |
+    jq -er --arg profile "$profile" 'select(.architecture == "amd64" and .os == "linux") | .config.Labels |
+        select(.["io.oso-gato.profile"] == $profile and .["containers.bootc"] == "1") | .["io.oso-gato.sequence"]')
+[[ $candidate =~ ^[1-9][0-9]{0,14}$ && $candidate -gt $sequence ]] || fail 'Release sequence is missing or older. Use bootc rollback for recovery.'
+echo "Verified $profile build $candidate at $digest"
+[[ $1 != check ]] || exit 0
+bootc status --json | jq -e --arg old "$current" \
+    '.status.staged == null and .spec.bootOrder != "rollback" and .status.booted.image.imageDigest == $old' >/dev/null ||
+    fail 'The deployment changed. Check bootc status.'
+bootc switch "$target"
+bootc status --json | jq -e --arg digest "$digest" '.status.staged.image.imageDigest == $digest' >/dev/null ||
+    fail 'Inspect bootc status before rebooting. Could not confirm staged digest.'
+echo 'Staged. Review sudo bootc status and reboot during a maintenance window.'

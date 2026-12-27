@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Exercise the metal image and its UEFI firmware in a disposable lab.
+set -euo pipefail
+[[ $# == 0 && $EUID != 0 && ${STRIX_CI_ENVIRONMENT:-} == github-hosted && -c /dev/kvm ]]
+cd "$(dirname "$(realpath "$0")")"
+./save-archive strix "$STRIX_RAW_ARCHIVE"
+python3 -B ./inspect-strix.py
+read -r TESTED_MANIFEST <"$STRIX_RAW_ARCHIVE.digest"
+export HOST_PROFILE=strix TESTED_MANIFEST
+./build-controller "$(dirname "$STRIX_TESTCONTROL")"
+exec ./boot-raw

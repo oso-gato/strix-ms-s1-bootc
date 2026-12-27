@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# Assemble a credential-free RAW disk before first boot. Never expose the
+# runner's disks to the installer. The installer runs only inside a guest.
+# shellcheck disable=SC2016 # Expand remote command substitutions only in the guest.
+set -Eeuo pipefail
+[[ $# == 0 && $EUID != 0 && ${STRIX_CI_ENVIRONMENT:-} == github-hosted && -c /dev/kvm ]]
+[[ -f ${STRIX_RAW_ARCHIVE:-} && ${TESTED_MANIFEST:-} =~ ^sha256:[0-9a-f]{64}$ ]]
+[[ "sha256:$(skopeo inspect --raw "oci-archive:$STRIX_RAW_ARCHIVE" | sha256sum | cut -d' ' -f1)" == "$TESTED_MANIFEST" ]]
+profile=strix
+skopeo inspect --config "oci-archive:$STRIX_RAW_ARCHIVE" |
+    jq -e --arg p "$profile" '.architecture=="amd64" and .config.Labels["io.oso-gato.profile"]==$p'
+umask 077
+ci=$(dirname "$(realpath "$0")")
+repo=$(realpath "$ci/../..")
+lab=$(mktemp -d)
+pid='' peer='' controller='' isolation=on
+cleanup() {
+    status=$?
+    if [[ $status != 0 && -f $lab/console ]]; then
+        echo 'Last guest console lines'
+        tail -60 "$lab/console"
+    fi
+    if [[ -n $peer ]]; then sudo podman rm -f "$peer" >/dev/null 2>&1 || true; fi
+    if [[ -n $controller ]]; then kill "$controller" 2>/dev/null || true; fi
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    if [[ -f $lab/kvm.acl ]]; then sudo setfacl --restore="$lab/kvm.acl"; fi
+    sudo rm -r -- "$lab"
+}
+trap cleanup EXIT
+trap 'echo "Raw VM test failed on line $LINENO" >&2' ERR
+cd "$lab"
+installer=quay.io/coreos/coreos-installer@sha256:6f48c735dd84156672d756a9a43434e75ceea5114f128c07d680fdc3e2d6ed79
+validator=quay.io/coreos/ignition-validate@sha256:3b21a2271b4cfe295bc5fea25f61ab732d0578654863971013fb47a528ca836a
+sudo install -d -m755 -o root -g root disk
+sudo podman run --rm --cap-drop=all --security-opt=no-new-privileges -w /data \
+    -v "$lab/disk:/data:rw" "$installer" download --stream stable --platform qemu --architecture x86_64 --format qcow2.xz \
+    --decompress --fetch-retries 3
+stock=(disk/*.qcow2)
+[[ -f ${stock[0]} && ${#stock[@]} == 1 ]]
+sudo chmod 0644 "${stock[0]}"
+qemu-img create -q -f qcow2 -F qcow2 -b "$lab/${stock[0]}" builder.qcow2 24G
+qemu-img create -q -f raw blank.raw 10G
+validate_ignition() {
+    sudo podman run --rm --network=none --cap-drop=all --security-opt=no-new-privileges \
+        --user "$(id -u):$(id -g)" -v "$lab/$1:/tmp/test.ign:ro" "$validator" /tmp/test.ign
+}
+builder_key() {
+    ssh-keygen -q -t ed25519 -N '' -f key -C test-only
+    python3 -B - "$repo" "$1" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1] + "/coreos")
+import ignition
+guest=ignition.config(Path("key.pub").read_text().strip())
+ignition.add(guest,"/etc/hostname",(sys.argv[2]+"\n").encode())
+# Only an ephemeral SSH key, a recognizable hostname and an update hold.
+# No daemon, service configuration or existing tailnet identity is injected.
+ignition.add(guest,"/var/lib/fedora-strix-image.hold",b"CI fixture\n")
+Path("test.ign").write_bytes(ignition.encode(guest))
+PY
+    validate_ignition test.ign
+}
+port=$(python3 -c 'import socket; s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+launch() {
+    if [[ ! -w /dev/kvm || ! -r /dev/kvm ]]; then
+        if [[ ! -f kvm.acl ]]; then getfacl -p /dev/kvm > kvm.acl; fi
+        sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+    fi
+    qemu-system-x86_64 -machine q35 -accel kvm -cpu host -smp 4 -m "$1" -display none -serial file:console \
+        -netdev "user,id=n,restrict=$isolation,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-pci,netdev=n \
+        "${@:2}" &
+    pid=$!
+}
+ssh_lab() {
+    local tty=-T
+    if [[ ${1:-} == tty ]]; then tty=-tt; shift; fi
+    ssh -F /dev/null "$tty" -i key -p "$port" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=5 \
+        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$lab/known_hosts" core@127.0.0.1 "$@"
+}
+wait_boot() {
+    local deadline=$((SECONDS+230)) current
+    while (( SECONDS < deadline )); do
+        kill -0 "$pid"
+        current=$(ssh_lab cat /proc/sys/kernel/random/boot_id </dev/null 2>ssh-errors || :)
+        if [[ $current =~ ^[a-f0-9-]{36}$ && $current != "${last:-}" ]]; then
+            last=$current
+            ssh_lab 'hostname; grep PRETTY_NAME /etc/os-release; getenforce; cat /proc/cmdline'
+            return
+        fi
+        sleep 3
+    done
+    tail -n 3 ssh-errors
+    grep -iE 'failed|emergency|ignition.*(err|fail)|[Ss]trix|cycle|denied|mounting' console | tail -n 45 || :
+    return 1
+}
+shutdown_vm() {
+    ssh_lab 'sudo systemd-run --on-active=3s systemctl poweroff'
+    wait "$pid"
+    pid=''
+}
+builder_key raw-builder
+launch 6144 -fw_cfg name=opt/com.coreos/config,file=test.ign \
+    -drive file=builder.qcow2,format=qcow2,if=none,id=base -device virtio-blk-pci,drive=base,serial=FCOS_LAB_BUILDER,bootindex=1 \
+    -drive file=blank.raw,format=raw,if=none,id=blank -device virtio-blk-pci,drive=blank,serial=FCOS_LAB_BLANK
+wait_boot
+ssh_lab 'test "$(hostname)" = raw-builder && sudo mkdir /var/tmp/candidate && sudo touch /run/strix-raw-builder'
+ssh_lab 'sudo tar -xf - -C /var/tmp/candidate' <"$STRIX_RAW_ARCHIVE"
+ssh_lab sudo unshare --mount --propagation private bash -seu -- "$profile" <"$ci/guest-raw"
+shutdown_vm
+rm -f builder.qcow2 key key.pub test.ign known_hosts
+# Compress before generating the consumer's credentials and exercise exactly
+# what was compressed. Never capture a provisioned disk or any personal data.
+zstd -q -T2 -3 blank.raw -o raw.zst
+sha256sum blank.raw raw.zst | tee raw.sha256
+rm blank.raw
+zstd -q -d --sparse raw.zst -o blank.raw
+sha256sum --check raw.sha256
+qemu-img resize -q -f raw blank.raw 200000000000
+ssh-keygen -q -t ed25519 -N '' -f key -C test-only
+config=strix
+host=strix
+python3 -B "$ci/guest-ignition.py" "$config"
+validate_ignition native.ign
+echo 'PASS Fedora validated native.ign for direct custom first boot'
+drive=(-drive 'file=blank.raw,format=raw,discard=unmap,if=none,id=osdisk' -device 'virtio-blk-pci,drive=osdisk,serial=FCOS_CI_ONLY')
+# The agent's first boot needs the official Fedora and upstream downloads.
+# Disable outbound access again before starting the isolated test tailnet.
+first=(-fw_cfg "name=opt/com.coreos/config,file=native.ign")
+if [[ ${STRIX_INSTALL_TRIAL:-} == 1 ]]; then
+    # shellcheck disable=SC1091
+    source "$ci/metal-install"
+else
+    "$ci/metal-ignition"
+fi
+first=()
+drive=(-drive "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd"
+       -drive "if=pflash,format=raw,file=vars.fd" "${drive[@]}")
+isolation=off launch 16384 "${first[@]}" "${drive[@]}"
+wait_boot
+expected_bytes=200000000000
+if [[ ${STRIX_INSTALL_TRIAL:-} == 1 ]]; then expected_bytes=2000000000000; fi
+ssh_lab sudo bash -seu -- "$host" "$profile" "$expected_bytes" <<'GUEST'
+set -o pipefail
+trap 'echo "First custom boot failed at guest line $LINENO"; systemctl --failed --no-pager; lsblk -brno NAME,SIZE' ERR
+printf 'Guest host %s, CPUs %s, boot stamp %s, Tailscale path %s\n' \
+    "$(hostname)" "$(nproc)" "$(test -e /boot/ignition.firstboot && echo present || echo removed)" "$(command -v tailscale)"
+[[ $(hostname) == "$1" && $(getenforce) == Enforcing && $(nproc) == 4 ]]
+[[ $(blockdev --getsize64 /dev/vda) == "$3" ]]
+# First SSH availability can precede final first-boot cleanup.
+for _ in {1..90}; do [[ -e /boot/ignition.firstboot ]] || break; sleep 1; done
+[[ ! -e /boot/ignition.firstboot && ! -e /etc/containers/systemd/vps-tailscale.container ]]
+[[ ! -e /var/lib/fedora-vps-vpn.imported && ! -e /usr/local/bin/tailscale ]]
+# Fedora 42+ maps sbin into bin. Compare the resolved executable.
+[[ $(realpath -e "$(command -v tailscale)") == /usr/bin/tailscale ]]
+[[ -d /sys/firmware/efi && -x /usr/libexec/fedora-strix-image && ! -e /usr/local/bin/vps-image ]]
+[[ ! -e /etc/NetworkManager/system-connections/vps.nmconnection && ! -e /usr/libexec/fedora-vps-vpn ]]
+grep -Fqw ignition.platform.id=metal /proc/cmdline
+strix-check --image
+if strix-check; then echo 'VM must not pass physical checks'; exit 1; fi
+echo 'PASS UEFI metal startup and offline driver checks. Physical checks rejected the virtual hardware.'
+[[ $(lsblk -bnro SIZE /dev/vda4) -gt $(( $3 - 10000000000 )) ]]
+rpm-ostree status --json | jq -e '.deployments|length == 1 and .[0].booted and .[0].unlocked=="none" and (.[0].packages|length)==0'
+for unit in cockpit.socket tailscaled.service "fedora-$2-image.timer"; do
+    for _ in {1..45}; do
+        systemctl is-active --quiet "$unit" && break
+        systemctl is-failed --quiet "$unit" && break
+        sleep 1
+    done
+    systemctl is-active "$unit" || { journalctl -b -u "$unit" --no-pager -n 25; exit 1; }
+done
+[[ $(ss -H -lnt 'sport = :9090' | awk '{print $4}') == 127.0.0.1:9090 ]]
+for _ in {1..30}; do
+    if /usr/bin/tailscale status --json 2>/dev/null | jq -e '.BackendState=="NeedsLogin"' >/dev/null; then break; fi
+    sleep 1
+done
+/usr/bin/tailscale status --json | jq -e '.BackendState=="NeedsLogin" and (.Self.ID // "")==""'
+ip link show tailscale0 >/dev/null
+rpm -q cockpit-system cockpit-files cockpit-podman cockpit-networkmanager cockpit-selinux cockpit-ostree tailscale
+echo "PASS fresh native Tailscale with no previous identity, loopback Cockpit and root growth on a $3 byte disk"
+GUEST
+[[ $(ssh_lab 'sudo bootc status --json' | jq -er .status.booted.image.imageDigest) == "$TESTED_MANIFEST" ]]
+echo "PASS raw disk directly booted the verified manifest $TESTED_MANIFEST"
+for _ in {1..180}; do [[ ! -x $STRIX_TESTCONTROL ]] || break; sleep 1; done
+[[ -x $STRIX_TESTCONTROL ]]
+ssh_lab 'sudo sha256sum --check --quiet -' <native-files.sha256
+# Parse the entire block first. A container CLI must never consume the
+# remaining assertions from the SSH input stream.
+ssh_lab bash -seu <<'AGENT' | tee agent-check.log
+{
+set -o pipefail
+trap 'echo "Agent check failed at guest line $LINENO"; systemctl status --no-pager -n 8 codex-firstboot.service' ERR
+systemctl is-enabled codex-firstboot.service
+for _ in {1..900}; do
+    if [[ -e /var/lib/codex-coreos/ready ]]; then break; fi
+    if systemctl is-failed --quiet codex-firstboot.service; then
+        sudo journalctl -b -u codex-firstboot.service -n 32 --no-pager
+        sudo journalctl -b -o cat --grep='([Ee]rror|[Ff]ailed|[Cc]annot|curl:|denied|[Uu]nable to)' -n 25 --no-pager
+        # Diagnose a failed fetch in the disposable guest and in the
+        # existing Fedora agent base without altering the build inputs.
+        endpoint=https://api.github.com/repos/openai/codex/releases/latest
+        curl --disable -IsS --max-time 12 -o /dev/null -w 'Guest release API HTTP %{response_code}\n' "$endpoint" || :
+        base=$(awk '/^FROM / { print $2; exit }' /usr/local/share/codex-box/Containerfile)
+        podman run --rm --pull=never --read-only --cap-drop=all "$base" curl --disable -IsS --max-time 12 \
+            -o /dev/null -w 'Rootless release API HTTP %{response_code}\n' "$endpoint" || :
+        exit 1
+    fi
+    sleep 4
+done
+[[ -e /var/lib/codex-coreos/ready && $(podman info --format '{{.Host.Security.Rootless}}') == true ]]
+/usr/local/bin/codex-box --version </dev/null | grep -E '^codex(-cli)? [0-9]+[.]'
+systemctl --user is-active --quiet codex-box-checks.service
+systemctl --user is-active --quiet codex-box-refresh.timer
+volumes=$(sudo podman volume ls --format '{{.Name}}')
+[[ $volumes != *vps-tailscale-state* ]]
+echo 'PASS native.ign files, rootless codex-box, validation service, daily refresh and no stock VPN volume'
+} </dev/null
+AGENT
+grep -Fxq 'PASS native.ign files, rootless codex-box, validation service, daily refresh and no stock VPN volume' agent-check.log
+ssh_lab 'bash -s' < "$repo/tests/coreos-host.sh"
+ssh_lab bash -seu < "$ci/check-tools"
+ssh_lab bash -seu < "$ci/check-commands"
+if [[ ${STRIX_TEST_COMMANDS:-} == 1 ]]; then
+    ssh_lab bash -seu <<'REFRESH'
+{
+set -o pipefail
+read -r before _ < "$HOME/.codex-box/current"
+codex() { codex-box run codex "$@"; }
+codex --version
+codex-box refresh
+read -r after _ < "$HOME/.codex-box/current"
+[[ $after != "$before" && $(codex-box run printenv CONTAINER_ID) == "$after" ]]
+[[ $(codex --version) == "$(codex-box --version)" ]]
+echo "PASS shell shortcut followed the real refresh from $before to $after"
+} </dev/null
+REFRESH
+    ssh_lab bash -seu < "$ci/check-commands"
+    # Record a failure but still exercise the independent offline host tests.
+    if ! ssh_lab bash -seu < "$ci/check-dev-commands" ||
+        ! ssh_lab tty "cd fedora-dev && ./run.sh run sh -ec 'test -t 0; test -t 1; test -t 2; echo PASS-nested-Dev-tty'" </dev/null; then
+        echo 'Fedora Dev command test failed' >&2
+        touch dev-failed
+    fi
+fi
+first_agent=$(ssh_lab /usr/local/bin/codex-box image)
+[[ $first_agent =~ ^(sha256:)?[a-f0-9]{64}$ ]]
+shutdown_vm
+rm native.ign
+launch 16384 "${drive[@]}"
+wait_boot
+ssh_lab 'sudo sha256sum --check --quiet -' <native-files.sha256
+[[ $(ssh_lab /usr/local/bin/codex-box image) == "$first_agent" ]]
+echo 'PASS native.ign files and codex-box unchanged after a cold boot without Ignition input'
+if [[ ${STRIX_TEST_COMMANDS:-} == 1 ]]; then
+    # Outbound access is disabled. Exercise the installed conversation
+    # policy, including a simulated one-time decision on a fixed test read.
+    {
+        cat "$repo/tests/local_model.py"
+        sed '/^from local_model import LocalModel$/d' "$ci/check-codex.py"
+    } | ssh_lab 'test "$(cat /sys/block/vda/serial)" = FCOS_CI_ONLY && codex-box run python3 -Bu -'
+fi
+# shellcheck disable=SC1091
+source "$ci/test-tailnet"
+start_tailnet
+private_login fresh
+# shellcheck disable=SC1091
+source "$ci/test-roles"
+if [[ ${STRIX_TEST_HANDOFF:-} == 1 ]]; then
+    prepare_handoff
+fi
+shutdown_vm
+# Again no Ignition data on cold start. The established identity and
+# public key must still work on this same, single disk.
+launch 16384 "${drive[@]}"
+wait_boot
+private_login persisted
+ssh_lab 'test "$(cat /sys/block/vda/serial)" = FCOS_CI_ONLY && test ! -f /boot/ignition.firstboot && ! grep -Fqw ignition.firstboot /proc/cmdline'
+[[ $(ssh_lab /usr/local/bin/codex-box image) == "$first_agent" ]]
+echo 'PASS second cold boot without Ignition input, existing keys and native private SSH'
+if [[ ${STRIX_TEST_HANDOFF:-} == 1 ]]; then
+    ssh_lab 'bash handoff/check-handoff run' </dev/null
+fi
+for failure in browser-failed dev-failed network-failed radio-failed vm-failed; do
+    if [[ -e $failure ]]; then echo "Refusing the candidate after $failure" >&2; exit 1; fi
+done
+
+if [[ -n ${STRIX_RAW_OUTPUT:-} ]]; then
+    [[ ! -e $STRIX_RAW_OUTPUT ]]
+    mkdir -m700 "$STRIX_RAW_OUTPUT"
+    mv raw.zst "$STRIX_RAW_OUTPUT/strix.raw.zst"
+    ( cd "$STRIX_RAW_OUTPUT" && sha256sum strix.raw.zst | tee SHA256SUMS )
+fi
+if [[ -n ${STRIX_USB_OUTPUT:-} ]]; then
+    [[ -s usb/USB.json && -s usb/strix-usb.iso && ! -e usb/USB.sigstore.json && ! -e $STRIX_USB_OUTPUT ]]
+    mv usb "$STRIX_USB_OUTPUT"
+fi

@@ -1,0 +1,47 @@
+#!/usr/bin/bash
+# Only a real login shell calls --auto. Secrets stay on the operator's tty.
+set -euo pipefail
+export PATH=/usr/local/bin:/usr/bin:/usr/sbin CODEX_BOX_ROLE=host
+umask 077
+fail() { echo "$*" >&2; exit 1; }
+[[ $# == 0 || ( $# == 1 && $1 == --auto ) ]] || fail 'Use host-setup in an interactive shell as core.'
+[[ -f /usr/share/fedora-strix/sequence && $(id -un) == core && -e /run/ostree-booted && ! -e /run/ostree-live && $(getenforce) == Enforcing &&
+   -t 0 && -t 1 && -t 2 ]] || fail 'Use an interactive core login on enforcing Fedora CoreOS.'
+state=$HOME/.codex-box
+complete() {
+    [[ -f $state/host-initialized ]] || return 1
+    [[ -f /var/lib/strix-tailnet-joined && -f /var/lib/codex-coreos/ready &&
+       -s /etc/machine-id && -s "$state/host-initialized" ]] || return 1
+    sha256sum /etc/machine-id | cmp -s - "$state/host-initialized"
+}
+if [[ ${1:-} == --auto ]] && complete; then exit 0; fi
+mkdir -p "$state"
+exec 8>"$state/setup.lock"
+flock -n 8 || { echo 'Setup is active in another terminal.'; exit 0; }
+if [[ ${1:-} == --auto ]] && complete; then exit 0; fi
+# Keep the lock in this shell. Never pass it to a detached Podman process.
+finish_setup() {
+    trap 'echo "Setup paused. Reconnect or run host-setup to continue."; exit 130' INT
+    if [[ ! -e /var/lib/strix-tailnet-joined ]]; then
+        sudo -n /usr/local/bin/strix-join --auto
+        [[ -e /var/lib/strix-tailnet-joined ]] || exit 0
+    fi
+    if [[ ! -f /var/lib/codex-coreos/ready ]]; then
+        echo 'Preparing the rootless host codex-box. Reconnect if this terminal closes.'
+        sudo -n systemctl start codex-firstboot.service
+    fi
+    [[ -f /var/lib/codex-coreos/ready ]] || fail 'Check sudo journalctl -u codex-firstboot.service.'
+    systemctl --user is-active --quiet codex-box-checks.service || fail 'Check the host validation service.'
+    systemctl --user is-active --quiet codex-box-refresh.timer || fail 'Check the refresh timer.'
+    if ! codex-box login status >/dev/null 2>&1; then
+        echo 'Approve the Codex device code in your browser. Ctrl+C pauses setup.'
+        codex-box login --device-auth
+        codex-box login status >/dev/null 2>&1 || fail 'Codex did not confirm sign-in.'
+    fi
+    codex-box init-host
+    stamp=$(mktemp "$state/.initialized.XXXXXXXX")
+    sha256sum /etc/machine-id >"$stamp"
+    mv -fT "$stamp" "$state/host-initialized"
+    echo 'Ready. Run codex-box for host management or codex-box session reviews for validation.'
+}
+finish_setup 8>&-

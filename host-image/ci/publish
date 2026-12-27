@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 2 && $1 == strix && $2 =~ ^[1-9][0-9]{0,14}$ ]]
+[[ $GITHUB_REPOSITORY == oso-gato/strix-ms-s1-bootc && $GITHUB_REF == refs/heads/main ]]
+[[ $GITHUB_EVENT_NAME == @(push|schedule|workflow_dispatch) ]]
+profile=$1 sequence=$2
+reference=ghcr.io/oso-gato/strix-coreos
+workflow=https://github.com/oso-gato/strix-ms-s1-bootc/.github/workflows/images.yml@refs/heads/main
+auth=$DOCKER_CONFIG/config.json
+read -r inputs <"/run/oso-gato-$profile.inputs"
+[[ $inputs =~ ^[0-9a-f]{64}$ ]]
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+# The installed host has no registry credentials. Verify what Strix can
+# read without using the runner's authenticated Docker configuration.
+mkdir -m700 "$tmp/public"
+printf '{"auths":{}}\n' >"$tmp/public/config.json"
+anonymous=(env "DOCKER_CONFIG=$tmp/public" "REGISTRY_AUTH_FILE=$tmp/public/config.json")
+verify_public() {
+    "${anonymous[@]}" cosign verify --certificate-identity "$workflow" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+        --annotations "profile=$profile" "$reference@$1" >/dev/null
+}
+if skopeo inspect --authfile "$auth" --retry-times=3 --config "docker://$reference:stable" >"$tmp/prev" 2>"$tmp/err"; then
+    previous=$(jq -er '.config.Labels["io.oso-gato.sequence"]' "$tmp/prev")
+    [[ $previous =~ ^[1-9][0-9]{0,14}$ && $sequence -gt $previous ]] || {
+        echo 'Refusing to replace a newer release.' >&2; exit 1;
+    }
+    if [[ $(jq -r '.config.Labels["io.oso-gato.inputs"]' "$tmp/prev") == "$inputs" ]]; then
+        # An unchanged installation must still be recoverable and usable
+        # from a fresh host without GHCR credentials.
+        current=$("${anonymous[@]}" skopeo inspect --authfile "$tmp/public/config.json" --retry-times=3 \
+            --raw "docker://$reference:stable" | sha256sum | cut -d' ' -f1)
+        verify_public "sha256:$current"
+        echo 'Unchanged base, recipe and installed RPMs. Verified the public release.'
+        exit 0
+    fi
+elif ! grep -Eiq 'MANIFEST_UNKNOWN|manifest unknown|NAME_UNKNOWN|name unknown' "$tmp/err"; then
+    cat "$tmp/err" >&2
+    exit 1
+fi
+# Copy the exact archive booted by QEMU. No further builds or retagging
+# may alter the manifest between system tests and signature verification.
+archive=${TESTED_ARCHIVE:?missing boot-tested image}
+[[ -s $archive && -s $archive.digest ]]
+read -r digest < "$archive.digest"
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+[[ $(skopeo inspect --raw "oci-archive:$archive" | sha256sum | cut -d' ' -f1) == "${digest#sha256:}" ]]
+skopeo inspect --config "oci-archive:$archive" |
+    jq -e --arg profile "$profile" --arg seq "$sequence" --arg inputs "$inputs" '
+    .architecture=="amd64" and .os=="linux" and (.config.Labels |
+       .["io.oso-gato.profile"]==$profile and .["io.oso-gato.sequence"]==$seq and
+       .["io.oso-gato.inputs"]==$inputs and .["containers.bootc"]=="1")' >/dev/null
+skopeo copy --authfile "$auth" --retry-times=3 --preserve-digests \
+    "oci-archive:$archive" "docker://$reference:build-$sequence"
+if ! "${anonymous[@]}" skopeo inspect --authfile "$tmp/public/config.json" --retry-times=3 \
+        --raw "docker://$reference:build-$sequence" >"$tmp/candidate"; then
+    echo 'Anonymous pull failed. Check GHCR package visibility before retrying. Stable was not changed.' >&2
+    exit 1
+fi
+[[ $(sha256sum "$tmp/candidate" | cut -d' ' -f1) == "${digest#sha256:}" ]]
+cosign sign --yes --annotations "profile=$profile" "$reference@$digest"
+verify_public "$digest"
+# Stable only moves once the new, immutable manifest has passed verification.
+skopeo copy --authfile "$auth" --retry-times=3 --preserve-digests \
+    "docker://$reference@$digest" "docker://$reference:stable"
+[[ $(skopeo inspect --authfile "$auth" --raw "docker://$reference:stable" | sha256sum | cut -d' ' -f1) == "${digest#sha256:}" ]]
+printf 'Published %s at %s\n' "$reference:stable" "$digest"

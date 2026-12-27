@@ -1,0 +1,37 @@
+#!/usr/bin/bash
+# Optional integration on the online, throwaway KVM guest only.
+# shellcheck disable=SC2016 # Evaluate the quoted test inside Fedora Dev.
+{
+set -Eeuo pipefail
+[[ $(id -un) == core && $(cat /sys/block/vda/serial) == FCOS_CI_ONLY ]]
+[[ ! -e "$HOME/fedora-dev" ]]
+[[ $(hostname) == strix && -e /run/ostree-booted ]]
+trap 'echo "Dev command check failed on line $LINENO" >&2' ERR
+dev_revision=bf163b920bba50007b3750b99db439e7be20fa25
+codex-box run git --version
+codex-box run git init --quiet "$HOME/fedora-dev"
+cd "$HOME/fedora-dev"
+codex-box run git fetch --quiet --depth=1 https://github.com/oso-gato/fedora-dev.git "$dev_revision"
+codex-box run git checkout --quiet --detach FETCH_HEAD
+[[ $(codex-box run git rev-parse HEAD) == "$dev_revision" ]]
+echo "PASS Git in the host box checked out Fedora Dev $dev_revision in the shared directory"
+./run.sh smoke
+./run.sh run sh -ec '
+    test "$(id -un)" = dev
+    test -s /run/codex-box-dev.md
+    test ! -e /tmp/install-codex.sh
+    test ! -S /run/podman/podman.sock
+    test ! -S /run/host/run/user/1000/bus
+    codex --version
+'
+podman exec --user dev fedora-dev bash -ec '
+    cd "$HOME/work"
+    [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} && ! -S /run/podman/podman.sock ]]
+    [[ ! -S "$XDG_RUNTIME_DIR/bus" && ! -S "$XDG_RUNTIME_DIR/podman/podman.sock" ]]
+    [[ $(codex-box run host-check selinux) == Enforcing ]]
+    [[ $(codex-box run host-check podman) == true ]]
+    [[ $(printf "pipe data" | codex-box run cat) == "pipe data" ]]
+    if codex-box run /bin/false; then exit 1; else test "$?" == 1; fi
+'
+echo 'PASS nested Dev box commands, pipe and failure status, host checks over the mailbox, no host bus or Podman socket'
+} </dev/null

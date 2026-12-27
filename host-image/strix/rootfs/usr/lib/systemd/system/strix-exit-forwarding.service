@@ -1,0 +1,14 @@
+[Unit]
+Description=Enable IPv4 and IPv6 forwarding for the optional Strix exit node
+After=systemd-sysctl.service
+Before=tailscaled.service
+ConditionPathExists=/usr/share/fedora-strix/sequence
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/sysctl -q -w net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+# Never write zeros on stop. Other services such as libvirt can own these flags.
+
+[Install]
+WantedBy=multi-user.target

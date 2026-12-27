@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Sourced only in the test VM lab. The loopback relay and peer cannot
+# access real tailnet credentials. QEMU's outside network is disabled.
+# shellcheck disable=SC2154,SC2016
+[[ $STRIX_CI_ENVIRONMENT == github-hosted && $isolation == on && -f identity && -s pair ]]
+addr=$(cut -f3 identity)
+[[ $addr =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ && $peer =~ ^[a-f0-9]{64}$ ]]
+peer_cli=(sudo -n podman exec "$peer" /usr/bin/tailscale --socket=/run/peer.sock)
+relay_ssh=(ssh -T -F /dev/null -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10
+           -o "ProxyCommand=sudo -n podman exec -i $peer /usr/bin/tailscale --socket=/run/peer.sock nc %h %p")
+openssh=("${relay_ssh[@]}" -i key -o "HostKeyAlias=[127.0.0.1]:$port"
+         -o UserKnownHostsFile="$lab/known_hosts" -o StrictHostKeyChecking=yes)
+managed=("${relay_ssh[@]}" -o PubkeyAuthentication=no -o IdentityFile=none
+         -o UserKnownHostsFile="$lab/managed-hosts" -o StrictHostKeyChecking=accept-new)
+show_roles() {
+    ssh_lab sudo strix-tailnet status | tee /dev/stderr |
+        grep -Fqx "Tailscale connected. Managed SSH: $1. Advertising exit: $2. Other advertised routes: 0."
+}
+exit_available() {
+    "${peer_cli[@]}" status --json | jq -e --arg addr "$addr" --argjson want "$1" '
+      [.Peer[] | select(.TailscaleIPs | index($addr))] |
+      length==1 and .[0].ExitNodeOption==$want' >/dev/null
+}
+wait_approval() {
+    for _ in {1..30}; do
+        if exit_available "$1"; then return; fi
+        sleep 1
+    done
+    grep 'lab exit approval\|unexpected route' controller.log || :
+    return 1
+}
+ssh_lab 'test "$(cat /sys/block/vda/serial)" = FCOS_CI_ONLY && test "$(hostname)" = strix &&
+    ! systemctl is-enabled --quiet strix-exit-forwarding.service && ! test -e /sys/class/net/bond0'
+show_roles false false
+wait_approval false
+if "${managed[@]}" "core@$addr" true >/dev/null 2>&1; then exit 1; fi
+rm -f "$lab/managed-hosts"
+echo 'PASS ordinary key-only SSH over Tailscale. No exit, subnet or bond by default.'
+# Use the independent management channel to change authentication.
+ssh_lab sudo strix-tailnet ssh on
+show_roles true false
+[[ $("${managed[@]}" "core@$addr" 'id -un && getenforce') == $'core\nEnforcing' ]]
+if "${managed[@]}" "root@$addr" true >/dev/null 2>&1; then exit 1; fi
+echo 'PASS Tailscale SSH via the test policy for core, with no SSH key, root refused'
+ssh_lab sudo strix-tailnet ssh off
+[[ $("${openssh[@]}" "core@$addr" 'id -un') == core ]]
+show_roles false false
+echo 'PASS restored OpenSSH with the same key and server identity'
+# This destination exists only inside the disposable guest. Its
+# documentation address is reachable through an extra hop, never a
+# subnet advertisement. The peer must traverse Strix to authenticate.
+ssh_lab sudo bash -seu <<'GUEST'
+set -o pipefail
+[[ $(systemd-detect-virt --vm) == kvm && $(cat /sys/block/vda/serial) == FCOS_CI_ONLY ]]
+ip netns add lab-wan
+ip link add wan-test type veth peer name router netns lab-wan
+ip addr add 198.18.0.1/30 dev wan-test
+ip link set wan-test up
+ip -n lab-wan link set lo up
+ip -n lab-wan addr add 192.0.2.17/32 dev lo
+ip -n lab-wan addr add 198.18.0.2/30 dev router
+ip -n lab-wan link set router up
+ip -n lab-wan route add default via 198.18.0.1
+ip route add 192.0.2.17/32 via 198.18.0.2
+systemd-run --unit=lab-wan --property=NetworkNamespacePath=/run/netns/lab-wan \
+    /usr/sbin/sshd -D -e -o ListenAddress=192.0.2.17 -o PidFile=/run/sshd-lab.pid
+for i in {1..15}; do if ip netns exec lab-wan ss -Hntl | grep -F '192.0.2.17:22'; then break; fi; sleep 1; done
+systemctl is-active lab-wan
+strix-tailnet exit on
+systemctl is-enabled strix-exit-forwarding
+[[ $(sysctl -n net.ipv4.ip_forward) == 1 && $(sysctl -n net.ipv6.conf.all.forwarding) == 1 ]]
+GUEST
+show_roles false true
+wait_approval true
+"${peer_cli[@]}" set --exit-node="$addr"
+if ! "${openssh[@]}" core@192.0.2.17 'test "$(id -un)" = core && test "${SSH_CONNECTION%% *}" = 198.18.0.1'; then
+    ssh_lab 'sudo systemctl status lab-wan --no-pager; ip route get 192.0.2.17; sudo journalctl -u lab-wan -n 10 --no-pager'
+    exit 1
+fi
+echo 'PASS peer authenticated through Strix exit NAT to the isolated test destination'
+"${peer_cli[@]}" set --exit-node=
+ssh_lab sudo strix-tailnet exit off
+show_roles false false
+wait_approval false
+ssh_lab 'sudo systemctl stop lab-wan && sudo ip netns del lab-wan && ! systemctl is-enabled --quiet strix-exit-forwarding'
+grep -q 'lab exit approval true' controller.log
+grep -q 'lab exit approval false' controller.log
+echo 'PASS dual-stack exit advertisement withdrawn, no local subnet advertised'

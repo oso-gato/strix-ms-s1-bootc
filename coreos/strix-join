@@ -1,0 +1,42 @@
+#!/usr/bin/bash
+# Interactive only. No token in Ignition, sudo arguments, images or service logs.
+set -euo pipefail
+export PATH=/usr/bin:/usr/sbin
+unset TS_AUTHKEY TS_AUTH_KEY
+umask 077
+fail() { echo "$*" >&2; exit 1; }
+[[ $# == 0 || ( $# == 1 && $1 == --auto ) ]] || fail 'Usage: sudo strix-join'
+[[ $EUID == 0 && -t 0 && -t 1 && -t 2 && -e /run/ostree-booted && ! -e /run/ostree-live &&
+   $(getenforce) == Enforcing ]] || fail 'Use sudo strix-join in an interactive terminal on installed, enforcing CoreOS.'
+done_file=/var/lib/strix-tailnet-joined
+exec 9>/run/strix-join.lock
+flock -n 9 || fail 'Another terminal is already setting up Tailscale.'
+[[ ${1:-} != --auto || ! -e $done_file ]] || exit 0
+
+echo 'Starting Tailscale. Ctrl+C returns to the shell.'
+[[ -s /usr/share/fedora-strix/sequence ]] || fail 'Expected installed Strix CoreOS.'
+systemctl start tailscaled.service
+if ! /usr/bin/tailscale wait --timeout=5s >/dev/null 2>&1; then
+    # Never hand a line meant for the shell to Tailscale as an auth key.
+    declare +x key=''
+    echo 'Press Enter for a browser link, paste a Tailscale auth key, or type skip for a shell.'
+    read -rs -p 'Tailscale setup (input hidden): ' key
+    echo
+    case $key in
+        skip) echo 'Deferred. Reconnect or run sudo strix-join to resume.'; exit 0 ;;
+        '') /usr/bin/tailscale up --accept-dns=false --timeout=5m ;;
+        tskey-auth-?*)
+            [[ $key != *[[:space:]]* ]] || fail 'Expected one Tailscale auth key.'
+            printf '%s' "$key" | /usr/bin/tailscale up --accept-dns=false --timeout=5m --auth-key=file:/dev/stdin ;;
+        *) fail 'Use a Tailscale auth key or press Enter for the browser.' ;;
+    esac
+    unset key
+fi
+/usr/bin/tailscale wait --timeout=1m
+test -s /var/lib/tailscale/tailscaled.state || fail 'VPN identity was not saved. Keep the recovery connection open and check the state volume.'
+address=$(/usr/bin/tailscale status --json | jq -er '
+    select(.BackendState == "Running" and (.Self.ID | type == "string" and length > 0))
+    | first(.TailscaleIPs[] | select(test("^[0-9]+([.][0-9]+){3}$")))')
+[[ -n $address ]] || fail 'Tailscale has no private IPv4 address.'
+touch "$done_file"
+printf 'Tailscale is connected. After setup, check private access with ssh core@%s\n' "$address"

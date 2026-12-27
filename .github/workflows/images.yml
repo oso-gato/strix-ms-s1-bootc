@@ -1,0 +1,143 @@
+name: Strix CoreOS image and recovery USB
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '31 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: host-image
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: tests/run
+      - name: Check Strix Ignition and offline media preparation
+        working-directory: .
+        run: |
+          python3 -B tests/strix-usb.py
+          python3 -B tests/usb-macos.py
+  preview:
+    if: github.event_name == 'pull_request'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare a disposable worker
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y acl skopeo podman qemu-system-x86 qemu-utils fdisk e2fsprogs ovmf zstd xorriso
+      - run: sudo ci/build "strix" "$GITHUB_RUN_NUMBER" "$GITHUB_SHA"
+      - name: Boot Strix and run first-boot checks
+        env:
+          STRIX_CI_ENVIRONMENT: ${{ runner.environment }}
+          STRIX_RAW_ARCHIVE: ${{ runner.temp }}/fedora-strix.oci.tar
+          STRIX_TESTCONTROL: ${{ runner.temp }}/testnet/testcontrol
+        run: ci/test-strix
+  release:
+    name: release (strix)
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'oso-gato/strix-ms-s1-bootc'
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    timeout-minutes: 65
+    concurrency:
+      group: release-strix
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build and test before using registry credentials
+        env:
+          PROFILE: strix
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y acl skopeo podman qemu-system-x86 qemu-utils fdisk e2fsprogs ovmf zstd xorriso
+          sequence=$((GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))
+          echo "SEQUENCE=$sequence" >>"$GITHUB_ENV"
+          sudo ci/build "$PROFILE" "$sequence" "$GITHUB_SHA"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Test the exact Strix image with metal Ignition and UEFI
+        env:
+          STRIX_CI_ENVIRONMENT: ${{ runner.environment }}
+          STRIX_RAW_ARCHIVE: ${{ runner.temp }}/fedora-strix.oci.tar
+          STRIX_TESTCONTROL: ${{ runner.temp }}/testnet/testcontrol
+          STRIX_INSTALL_TRIAL: "1"
+          STRIX_USB_OUTPUT: ${{ runner.temp }}/usb
+          STRIX_TEST_HANDOFF: "1"
+          STRIX_RAW_OUTPUT: ${{ runner.temp }}/metal
+          STRIX_TEST_BROWSER: "1"
+          STRIX_TEST_COMMANDS: "1"
+        run: ci/test-strix
+      - name: Publish only changed, tested images
+        env:
+          TESTED_ARCHIVE: ${{ runner.temp }}/fedora-strix.oci.tar
+          REGISTRY_TOKEN: ${{ github.token }}
+          PROFILE: strix
+        run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/ghcr"
+          mkdir -m700 "$DOCKER_CONFIG"
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset REGISTRY_TOKEN
+          ci/publish "$PROFILE" "$SEQUENCE"
+      - name: Bind the RAW and USB metadata to the published Strix manifest
+        id: metal
+        env:
+          TESTED_ARCHIVE: ${{ runner.temp }}/fedora-strix.oci.tar
+        run: |
+          read -r digest < "$TESTED_ARCHIVE.digest"
+          current=$(skopeo inspect --raw docker://ghcr.io/oso-gato/strix-coreos:stable | sha256sum | cut -d' ' -f1)
+          if [[ $digest == "sha256:$current" ]]; then
+            cd "$RUNNER_TEMP/metal"
+            sha256sum -c SHA256SUMS
+            cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+            cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+              --certificate-identity https://github.com/oso-gato/strix-ms-s1-bootc/.github/workflows/images.yml@refs/heads/main \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+            raw=$(cut -d' ' -f1 SHA256SUMS)
+            cd "$RUNNER_TEMP/usb"
+            jq -e --arg image "$digest" --arg rev "$GITHUB_SHA" --arg raw "$raw" '
+              .format=="strix-usb-v1" and .profile=="strix" and .revision==$rev and
+              .image==$image and .raw==$raw' USB.json
+            jq -r '.iso+"  strix-usb.iso"' USB.json | sha256sum --check --strict -
+            cosign sign-blob --yes --bundle USB.sigstore.json USB.json
+            cosign verify-blob --bundle USB.sigstore.json \
+              --certificate-identity https://github.com/oso-gato/strix-ms-s1-bootc/.github/workflows/images.yml@refs/heads/main \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com USB.json
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.metal.outputs.published == 'true'
+        with:
+          name: strix-coreos-metal
+          path: ${{ runner.temp }}/metal/
+          if-no-files-found: error
+          retention-days: 60
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.metal.outputs.published == 'true'
+        with:
+          name: strix-coreos-usb
+          path: ${{ runner.temp }}/usb/
+          if-no-files-found: error
+          retention-days: 60
+          compression-level: 0

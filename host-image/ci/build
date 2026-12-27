@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Run on a fresh, disposable x86-64 build worker with rootful Podman.
+set -euo pipefail
+[[ $# == 3 && $1 == strix && $2 =~ ^[1-9][0-9]{0,14}$ && $3 =~ ^[0-9a-f]{40}$ ]]
+profile=$1 sequence=$2 revision=$3
+[[ $(uname -m) == x86_64 && $EUID == 0 ]]
+cd "$(dirname "$(realpath "$0")")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+local_image=localhost/oso-gato/$profile:test
+source_url=https://github.com/oso-gato/strix-ms-s1-bootc
+base=$(ci/import-fcos)
+mkdir "$tmp/recipe"
+cp -a strix/. "$tmp/recipe/"
+# Keep these helpers in the signed image so updates and rollbacks include them.
+install -D -m755 ../coreos/strix-network "$tmp/recipe/rootfs/usr/bin/strix-network"
+install -D -m755 ../coreos/strix-tailnet "$tmp/recipe/rootfs/usr/bin/strix-tailnet"
+install -d "$tmp/recipe/rootfs/usr/share/strix"
+install -m644 ../coreos/strix-*.nm "$tmp/recipe/rootfs/usr/share/strix/"
+# Changed personalized installation files also require a fresh signed USB master.
+(cd ../coreos && python3 -B -c 'import strix_usb;print(strix_usb.setup_hash())') >"$tmp/recipe/installer.sha256"
+tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    --mode='u+rwX,go+rX,go-w' -cf "$tmp/recipe.tar" -C "$tmp" recipe
+source_tree=$(sha256sum "$tmp/recipe.tar" | cut -d' ' -f1)
+mkdir "$tmp/build"
+tar --no-same-owner --same-permissions -xf "$tmp/recipe.tar" -C "$tmp/build"
+context=$tmp/build/recipe
+[[ $base =~ ^sha256:[0-9a-f]{64}$ ]]
+args=(--build-arg "PROFILE=$profile" --build-arg "SEQUENCE=$sequence")
+podman build --format oci --pull=never --no-cache --layers=false \
+    --label "org.opencontainers.image.source=$source_url" \
+    --label "org.opencontainers.image.revision=$revision" \
+    --label "org.opencontainers.image.base.digest=$base" \
+    --label "io.oso-gato.profile=$profile" --label "io.oso-gato.sequence=$sequence" \
+    --label "io.oso-gato.recipe=$source_tree" "${args[@]}" \
+    -t "localhost/oso-gato/$profile:base" "$context"
+isolated=(podman run --pull=never --rm --network=none --read-only --cap-drop=all)
+# Include the installed versions before validation. Build IDs and timestamps
+# should never cause a new deployment when the actual inputs were unchanged.
+{
+    printf '%s\n' "$base" "$source_tree"
+    "${isolated[@]}" "localhost/oso-gato/$profile:base" rpm -qa \
+        --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' | LC_ALL=C sort
+} | sha256sum | cut -d' ' -f1 >"/run/oso-gato-$profile.inputs"
+read -r inputs <"/run/oso-gato-$profile.inputs"
+[[ $inputs =~ ^[0-9a-f]{64}$ ]]
+mkdir "$tmp/metadata"
+printf 'FROM localhost/oso-gato/%s:base\nLABEL io.oso-gato.inputs="%s"\n' "$profile" "$inputs" >"$tmp/metadata/Containerfile"
+podman build --format oci --pull=never --layers=false --network=none -t "$local_image" "$tmp/metadata"
+# lint traverses root-only RPM directories. Grant access only for that check
+# and retain the read-only filesystem and disconnected network.
+"${isolated[@]}" --cap-add=DAC_OVERRIDE "$local_image" bootc container lint
+isolated+=("$local_image")
+"${isolated[@]}" rpm -q cockpit-ws cockpit-system cockpit-networkmanager cockpit-podman
+"${isolated[@]}" rpm -q cockpit-ws-selinux cockpit-bridge cockpit-files cockpit-ostree \
+    cockpit-selinux setroubleshoot-server rpm-ostree
+"${isolated[@]}" rpm -qf /usr/bin/tailscale
+ci/test-image "$local_image" "$sequence"
+"${isolated[@]}" strix-check --image

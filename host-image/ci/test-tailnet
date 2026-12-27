@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Keep the controller and a separate userspace peer alive through the cold boot.
+# shellcheck disable=SC2154,SC2016
+seed_handoff() {
+    local side
+    [[ ! -f pair && ! -e handoff && $STRIX_CI_ENVIRONMENT == github-hosted ]]
+    mkdir handoff
+    cp "$repo"/tests/{paired.sh,paired.py,local_model.py} "$ci/check-handoff" handoff/
+    for side in host dev; do
+        python3 -B handoff/paired.py "$side" --profile >"handoff/$side.toml"
+    done
+    tar -cf - handoff | ssh_lab 'test ! -e handoff && tar -xf - && bash handoff/check-handoff seed'
+}
+prepare_handoff() {
+    [[ -f pair && -d handoff && $STRIX_CI_ENVIRONMENT == github-hosted ]]
+    ssh_lab 'bash handoff/check-handoff prepare' </dev/null
+}
+start_test_control() {
+    : >controller.log
+    env -i PATH=/usr/bin:/bin HOME="$lab" "$STRIX_TESTCONTROL" >controller.log 2>&1 &
+    controller=$!
+    for _ in {1..60}; do
+        if grep -q 'listening on' controller.log; then break; fi
+        kill -0 "$controller"
+        sleep 0.2
+    done
+    relay=$(ss -Hlntp4 | awk -v pid="pid=$controller," 'index($0,pid) && $4!="127.0.0.1:9911"{print $4}')
+    [[ $relay =~ ^127\.0\.0\.1:[0-9]+$ ]]
+}
+start_tailnet() {
+    start_test_control
+    peer=$(sudo podman run --rm -d --network host --read-only --cap-drop=all --pull=never \
+        --security-opt=no-new-privileges --env TS_PANIC_IF_HIT_MAIN_CONTROL=1 \
+        --env TS_DEBUG_NEVER_DIRECT_UDP=1 --env TS_DISABLE_PORTMAPPER=1 \
+        --env TS_NETCHECK_GENERATE_204_URL=http://127.0.0.1:9911/generate_204 \
+        --entrypoint /usr/bin/tailscaled localhost/oso-gato/strix:test --no-logs-no-support \
+        --tun=userspace-networking --state=mem: --statedir=/tmp/peer --socket=/run/peer.sock)
+    [[ $peer =~ ^[a-f0-9]{64}$ ]]
+    for _ in {1..60}; do
+        if sudo podman exec "$peer" test -S /run/peer.sock; then break; fi
+        sleep 0.25
+    done
+    sudo podman exec "$peer" /usr/bin/tailscale --socket=/run/peer.sock up \
+        --accept-dns=false --timeout=35s --hostname=test-peer --login-server=http://127.0.0.1:9911
+}
+forward_test_control() {
+    local mode=$1
+    # Forward only the test coordinator and its TLS relay. The guest has no
+    # outside route and never receives a real account or operator credential.
+    ssh -fNM -S "$lab/$mode.sock" -i key -p "$port" -o BatchMode=yes -o IdentitiesOnly=yes \
+        -o ExitOnForwardFailure=yes -o UserKnownHostsFile="$lab/known_hosts" -o StrictHostKeyChecking=yes \
+        -R 127.0.0.1:9911:127.0.0.1:9911 -R "$relay:$relay" core@127.0.0.1
+}
+private_login() {
+    local mode=$1 address key vpn=/usr/bin/tailscale
+    [[ $mode == fresh || $mode == persisted ]] || return 1
+    forward_test_control "$mode"
+    if [[ $mode == fresh ]]; then
+        ssh_lab 'test ! -e /var/lib/strix-tailnet-joined'
+        python3 -B "$ci/login-probe.py" defer "$port"
+        ssh_lab 'test ! -e /var/lib/strix-tailnet-joined'
+        ssh_lab sudo "$vpn" up --login-server=http://127.0.0.1:9911 --accept-dns=false --timeout=45s
+        # Outbound routing has already been disabled. Use the real login CLI
+        # and an inert local credential in place of a personal account.
+        if [[ ${STRIX_TEST_HANDOFF:-} == 1 ]]; then seed_handoff; fi
+        ssh_lab 'test "$(cat /sys/block/vda/serial)" = FCOS_CI_ONLY && printf "%s" offline-fixture | codex-box login --with-api-key'
+        python3 -B "$ci/login-probe.py" existing "$port"
+        ssh_lab bash -seu <"$ci/check-pair" > pair
+        echo 'PASS interactive sign-in detection created both idle host conversations automatically'
+    fi
+    if [[ -f native-files.sha256 ]]; then
+        ssh_lab 'test -f /var/lib/strix-tailnet-joined'
+        python3 -B "$ci/login-probe.py" quiet "$port"
+        echo "PASS $mode later SSH login opened a shell without repeating setup"
+    fi
+    ssh_lab bash -seu <"$ci/check-pair" | cmp - pair
+    echo "PASS $mode original management and review UUIDs"
+    ssh_lab sudo "$vpn" wait --timeout=60s
+    key=$(ssh_lab sudo "$vpn" status --json |
+        jq -er '.Self | select(.ID and .PublicKey and .TailscaleIPs[0]) | [.ID,.PublicKey,.TailscaleIPs[0]] | @tsv')
+    if [[ $mode == fresh ]]; then printf '%s\n' "$key" >identity; fi
+    [[ $(cat identity) == "$key" ]]
+    address=$(cut -f3 identity)
+    [[ $address =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    # Authenticate through the peer using the SAME host key as the original
+    # boot. Verify both the operator key and the managed connection path.
+    local -a private=(ssh -T -i key -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=12
+        -o "HostKeyAlias=[127.0.0.1]:$port" -o UserKnownHostsFile="$lab/known_hosts" -o StrictHostKeyChecking=yes
+        -o "ProxyCommand=sudo -n podman exec -i $peer /usr/bin/tailscale --socket=/run/peer.sock nc %h %p"
+        "core@$address")
+    local logged_in=no
+    for _ in {1..4}; do
+        if [[ $("${private[@]}" 'id -un && getenforce') == $'core\nEnforcing' ]]; then
+            logged_in=yes
+            break
+        fi
+        sleep 2
+    done
+    [[ $logged_in == yes ]]
+    if [[ $mode == fresh ]]; then
+        "${private[@]}" 'curl -fsS http://127.0.0.1:9090/ping' | jq -e '.service=="cockpit"' >/dev/null
+        if [[ ${STRIX_TEST_BROWSER:-} == 1 ]]; then
+            # Never use real credentials. This account exists only on the temporary test disk.
+            local secret trial=0
+            secret=$(openssl rand -hex 24)
+            "${private[@]}" 'set -e; test "$(cat /sys/block/vda/serial)" = FCOS_CI_ONLY; test ! -e "$HOME/strix-file-proof.txt"; touch "$HOME/strix-file-proof.txt"'
+            # Prove Cockpit can enumerate a real system-libvirt definition.
+            printf '%s\n' '<domain type="qemu"><name>strix-browser-proof</name><memory unit="MiB">512</memory><vcpu>1</vcpu><os><type arch="x86_64" machine="q35">hvm</type></os></domain>' |
+                "${private[@]}" 'sudo tee /run/strix-proof.xml >/dev/null && sudo virsh -c qemu:///system define /run/strix-proof.xml'
+            printf 'core:%s\n' "$secret" | "${private[@]}" sudo chpasswd
+            "${private[@]:0:${#private[@]}-1}" -fNMS "$lab/browser.sock" -o ExitOnForwardFailure=yes \
+                -L 127.0.0.1:9090:127.0.0.1:9090 "core@$address"
+            printf '%s\n' "$secret" | python3 -B "$ci/cockpit-browser.py" || trial=$?
+            unset secret
+            ssh -S "$lab/browser.sock" -O exit "core@$address"
+            "${private[@]}" 'sudo passwd -l core >/dev/null && rm "$HOME/strix-file-proof.txt"'
+            if (( trial != 0 )); then
+                touch "$lab/browser-failed"
+                "${private[@]}" 'systemctl --user show podman.socket podman.service -p ActiveState -p Result
+                    podman ps --format "{{.Names}}"
+                    journalctl --user -b -u podman.service --no-pager -n 12' || :
+            fi
+        fi
+    fi
+    echo "PASS $mode authenticated SSH through the isolated peer with same node ID, public key and $address"
+}

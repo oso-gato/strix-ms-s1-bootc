@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""Run offline builds with read-only OS and source, one writable lane per task."""
+import argparse
+import ctypes
+import errno
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import re
+import resource
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import tempfile
+
+STATE = Path.home() / ".codex-box"
+ROOT = STATE / "builds"
+IDLE, AGE = 24 * 3600, 7 * 24 * 3600
+POLL, RESERVE = 2, 10
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def name(value):
+    if not NAME.fullmatch(value):
+        raise argparse.ArgumentTypeError("invalid job or lane name")
+    return value
+
+
+def directory(path, *, create=True):
+    if create:
+        path.mkdir(mode=0o700, exist_ok=True)
+    if path.is_symlink() or not path.is_dir() or path.stat().st_uid != os.getuid():
+        raise ValueError(f"unsafe directory {path}")
+
+
+def lock(path, flags):
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, flags)
+        return fd
+    except OSError:
+        os.close(fd)
+        raise
+
+
+def check_mounts():
+    # A bind mount can have the same device number as the job. Find it
+    # before measuring, changing permissions or removing any output. Allow
+    # ROOT itself to be a separate volume. mountinfo escapes these bytes.
+    prefix = re.sub(rb"[\\ \t\n]", lambda m: b"\\%03o" % m[0][0],
+                    os.fsencode(ROOT.resolve())) + b"/"
+    with open("/proc/self/mountinfo", "rb") as table:
+        for entry in table:
+            mount, options = entry.split(b" ", 6)[4:6]
+            # Codex shields .git, .agents and similar entries directly
+            # inside each writable root. These cannot be valid job names.
+            if (mount.startswith(prefix + b".") and b"/" not in mount[len(prefix):]
+                    and b"ro" in options.split(b",")):
+                continue
+            if mount.startswith(prefix):
+                raise ValueError(f"detach nested mounts under {ROOT} before using build-tree")
+
+
+def usage(path, *, grant=0):
+    # du is fast on stable trees. Compilers can unlink an entry between its
+    # listing and stat. Only tolerate that race, never a partial size report.
+    if not grant:
+        result = subprocess.run(["du", "-sx", "-B1", path], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+        if result.returncode == 0:
+            return int(result.stdout.split()[0])
+
+    def vanished(error):
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
+    dev = path.stat().st_dev
+    blocks = 0
+    links = set()
+    for parent, dirs, files, fd in os.fwalk(path, onerror=vanished, follow_symlinks=False):
+        blocks += os.fstat(fd).st_blocks
+        for entry in dirs + files:
+            try:
+                node = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if node.st_dev != dev:
+                if parent == str(ROOT) and entry.startswith("."):
+                    if entry in dirs:
+                        dirs.remove(entry)
+                    continue
+                raise ValueError(f"unexpected filesystem inside {path}")
+            if stat.S_ISDIR(node.st_mode):
+                # Only repair a drained tree. A test can leave directories
+                # unreadable. Grant access before descending, never via links.
+                if node.st_mode & grant != grant:
+                    os.chmod(entry, stat.S_IMODE(node.st_mode) | grant,
+                             dir_fd=fd, follow_symlinks=False)
+                continue  # directories are counted once when entered
+            if node.st_nlink > 1:
+                if node.st_ino in links:
+                    continue
+                links.add(node.st_ino)
+            blocks += node.st_blocks
+    return blocks * 512
+
+
+def available():
+    fs = os.statvfs(ROOT)
+    if fs.f_files and fs.f_favail < fs.f_files * RESERVE // 100:
+        return 0
+    return min(limit - usage(ROOT), (fs.f_bavail - fs.f_blocks * RESERVE // 100) * fs.f_frsize)
+
+
+def metadata(job, marker):
+    if (job.is_symlink() or marker.is_symlink() or not marker.is_file()
+            or marker.stat().st_size > 65536):
+        raise ValueError(f"unregistered job {job}")
+    data = json.loads(marker.read_text())
+    source = data.get("source") if isinstance(data, dict) else None
+    if (not isinstance(source, list) or len(source) != 3
+            or not isinstance(source[0], str) or not os.path.isabs(source[0])
+            or not all(type(i) is int and i >= 0 for i in source[1:])
+            or data.get("job") != job.name or data.get("v") != 1
+            or type(data.get("created")) not in (int, float) or not 0 < data["created"] < math.inf):
+        raise ValueError(f"invalid marker {marker}")
+    return data, marker.stat().st_mtime
+
+
+def records():
+    for job in ROOT.iterdir():
+        if job.is_symlink() or not job.is_dir() or not NAME.fullmatch(job.name):
+            continue
+        marker = job / ".build-tree"
+        pending = job / ".retiring"
+        if pending.exists():
+            marker = pending
+        elif not marker.exists():
+            continue
+        try:
+            info, last = metadata(job, marker)
+        except (ValueError, OSError, RecursionError):
+            print(f"build-tree: skipped invalid marker {marker}", file=sys.stderr)
+            continue
+        yield job, marker, last, min(last + IDLE, info["created"] + AGE)
+
+
+def status():
+    # This path never creates directories, repairs permissions or runs GC.
+    data = dict(enforcement="monitored", used_bytes=0, limit_bytes=limit,
+                poll_seconds=POLL, reserve_percent=RESERVE,
+                idle_seconds=IDLE, max_age_seconds=AGE, jobs={})
+    if ROOT.exists():
+        directory(STATE, create=False)
+        directory(ROOT, create=False)
+        registry = lock(ROOT, fcntl.LOCK_EX)
+        try:
+            check_mounts()
+            data["used_bytes"] = usage(ROOT)
+            for job, marker, _, expires in sorted(records()):
+                try:
+                    os.close(lock(job, fcntl.LOCK_EX | fcntl.LOCK_NB))
+                except BlockingIOError:
+                    state = "running"
+                else:
+                    state = "expired" if time.time() >= expires else "idle"
+                    if marker.name == ".retiring":
+                        state = "retiring"
+                data["jobs"][job.name] = dict(state=state, used_bytes=usage(job),
+                                              expires_at=int(expires))
+        finally:
+            os.close(registry)
+    print(json.dumps(data, indent=2))
+
+
+def collect(retire=None, finished=None):
+    check_mounts()
+    jobs = []
+    for job, marker, last, expires in records():
+        optional = marker.name != ".retiring" and time.time() < expires and job != retire
+        jobs.append((optional, last, job, marker))
+    try:
+        pressure = available() <= 0
+    except PermissionError:
+        # Recover unmeasurable output from a previous interrupted build.
+        for _, _, job, _ in jobs:
+            try:
+                lease = lock(job, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # Another lane is busy. The registry lock still excludes new
+                # writers from the lane whose child has just exited.
+                if finished is not None and finished.parent == job:
+                    usage(finished, grant=0o500)
+                continue
+            try:
+                usage(job, grant=0o500)
+            finally:
+                os.close(lease)
+        pressure = available() <= 0
+    exhausted = pressure
+
+    for optional, _, job, marker in sorted(jobs):
+        if optional and not pressure:
+            break
+        try:
+            lease = lock(job, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if job == retire:
+                raise ValueError(f"{job.name} is running")
+            continue
+        try:
+            # Keep proof of registration until every lane is gone. If cleanup
+            # is interrupted the next invocation must finish it, never resume it.
+            pending = job / ".retiring"
+            marker.rename(pending)
+            size = usage(job, grant=0o700)
+            for node in job.iterdir():
+                if node == pending:
+                    continue
+                if node.is_symlink() or not node.is_dir():
+                    node.unlink()
+                else:
+                    shutil.rmtree(node)
+            pending.unlink()
+            job.rmdir()
+            print(f"build-tree: retired {job.name} ({size} bytes)", file=sys.stderr)
+        finally:
+            os.close(lease)
+        if pressure:
+            pressure = available() <= 0
+    return exhausted
+
+
+def namespace_filter(file):
+    """Block nested namespaces without requesting writes to a kernel sysctl.
+
+    Bubblewrap applies this filter to the build after creating its own sandbox.
+    libseccomp resolves the syscall numbers and rejects foreign architectures.
+    """
+    class Comparison(ctypes.Structure):
+        _fields_ = [("argument", ctypes.c_uint), ("operation", ctypes.c_int),
+                    ("mask", ctypes.c_uint64), ("value", ctypes.c_uint64)]
+
+    allow, deny, masked_equal = 0x7fff0000, 0x00050000, 7
+    new_user = 0x10000000
+    lib = ctypes.CDLL("libseccomp.so.2")
+    lib.seccomp_init.restype = ctypes.c_void_p
+    ctx = ctypes.c_void_p(lib.seccomp_init(allow))
+    if not ctx:
+        raise ValueError("cannot initialize build filter")
+    try:
+        for name, error, comparison in (
+            (b"unshare", errno.EPERM, None), (b"setns", errno.EPERM, None),
+            # clone3 hides its flags in user memory. ENOSYS makes libc use
+            # clone for normal threads and forks. Only block CLONE_NEWUSER.
+            (b"clone3", errno.ENOSYS, None),
+            (b"clone", errno.EPERM, Comparison(0, masked_equal, new_user, new_user)),
+        ):
+            nr = lib.seccomp_syscall_resolve_name(name)
+            ptr = ctypes.byref(comparison) if comparison is not None else None
+            if nr < 0 or lib.seccomp_rule_add_array(ctx, deny | error, nr, int(ptr is not None), ptr):
+                raise ValueError("cannot install build namespace rule")
+        if lib.seccomp_export_bpf(ctx, file.fileno()):
+            raise ValueError("cannot export build filter")
+        file.seek(0)
+    finally:
+        lib.seccomp_release(ctx)
+
+
+def execute(source, lane, command, budget, deadline):
+    cmd = ["bwrap", "--unshare-all", "--share-net", "--unshare-user",
+           "--die-with-parent", "--new-session",
+           "--cap-drop", "ALL", "--clearenv", "--setenv", "PATH", "/usr/bin:/bin",
+           "--setenv", "HOME", "/build", "--ro-bind", "/usr", "/usr"]
+    for path in ("bin", "sbin", "lib", "lib64"):
+        cmd += ["--symlink", f"usr/{path}", f"/{path}"]
+    for path in ("/etc/ld.so.cache", "/etc/alternatives", "/etc/passwd", "/etc/group"):
+        cmd += ["--ro-bind-try", path, path]
+    cmd += ["--proc", "/proc", "--dev", "/dev", "--size", str(64 << 20), "--tmpfs", "/dev/shm",
+            "--size", str(128 << 20), "--tmpfs", "/tmp",
+            "--ro-bind", source, "/src", "--bind", lane, "/build", "--chdir", "/build"]
+    if (source / ".git").is_dir():
+        cmd += ["--tmpfs", "/src/.git", "--remount-ro", "/src/.git"]
+    else:
+        cmd += ["--ro-bind", "/dev/null", "/src/.git"]
+    cmd += ["--remount-ro", "/", "--", *command]
+
+    def cap_file():
+        hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+        cap = budget if hard == resource.RLIM_INFINITY else min(hard, budget)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (cap, cap))
+
+    # The reviewer may have only this job's scratch space open for writes.
+    with tempfile.TemporaryFile(dir=lane) as rules:
+        namespace_filter(rules)
+        fd = rules.fileno()
+        # Create an empty network namespace first. Bubblewrap would otherwise
+        # try to bring up loopback with a netlink socket forbidden inside
+        # Codex. --share-net refers only to this newly isolated namespace.
+        cmd[1:1] = ["--seccomp", str(fd)]
+        cmd = ["unshare", "--user", "--map-current-user", "--net", "--", *cmd]
+        process = subprocess.Popen(cmd, pass_fds=(fd,), preexec_fn=cap_file)
+    with process as child:
+        # On an abrupt restart, count inactivity from recent work even if
+        # the final marker update never happened.
+        heartbeat = time.monotonic() + 300
+        try:
+            while True:
+                try:
+                    child.wait(timeout=POLL)
+                except subprocess.TimeoutExpired:
+                    pass
+                if time.time() >= deadline:
+                    raise ValueError("job age limit reached")
+                if child.returncode is not None:
+                    return child.returncode
+                if available() <= 0:
+                    raise ValueError("scratch budget or filesystem reserve exhausted")
+                if time.monotonic() >= heartbeat:
+                    (lane.parent / ".build-tree").touch()
+                    heartbeat = time.monotonic() + 300
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lane", type=name, default="main")
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("gc")
+    sub.add_parser("status", help="show role usage, cleanup policy and jobs without collecting")
+    for action in ("finish", "supersede", "promote", "cancel"):
+        part = sub.add_parser(action)
+        part.add_argument("job", type=name)
+    part = sub.add_parser("run")
+    part.add_argument("job", type=name)
+    part.add_argument("source", type=Path)
+    part.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.action == "status":
+        return status()
+    directory(STATE)
+    directory(ROOT)
+    registry = lock(ROOT, fcntl.LOCK_EX)
+    job = ROOT / args.job if args.action != "gc" else None
+    collect(job if args.action != "run" else None)
+    if args.action != "run":
+        if job and (job.exists() or job.is_symlink()):
+            raise ValueError(f"refusing to remove unregistered job {job}")
+        return 0
+
+    source = args.source.resolve(strict=True)
+    git = source / ".git"
+    if (not args.command or git.is_symlink() or not (git.is_file() or (git / "HEAD").is_file()) or source == ROOT
+            or ROOT in source.parents or ROOT.is_relative_to(source)):
+        parser.error("provide a dedicated Git checkout and a command")
+    budget = available()
+    if budget <= 0:
+        raise ValueError("insufficient scratch space")
+    marker = job / ".build-tree"
+    identity = [str(source), source.stat().st_dev, source.stat().st_ino]
+    if not job.exists():
+        # Publish only complete jobs. A failed write must leave the name free.
+        with tempfile.TemporaryDirectory(dir=ROOT, prefix=".new-") as staging:
+            data = dict(v=1, job=job.name, source=identity, created=time.time())
+            (Path(staging) / marker.name).write_text(json.dumps(data))
+            os.rename(staging, job)
+    info, _ = metadata(job, marker)
+    if info["source"] != identity or time.time() >= info["created"] + AGE:
+        raise ValueError("source changed or job expired, retire it before reuse")
+    lane = job / args.lane
+    directory(lane)
+    # Never reclaim a job while a lane is still in use.
+    job_lease = lock(job, fcntl.LOCK_SH)
+    try:
+        lane_lease = lock(lane, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise ValueError(f"lane {args.job}/{args.lane} is running") from None
+    os.fchmod(lane_lease, 0o700)
+    marker.touch()
+    os.close(registry)
+    try:
+        result = execute(source, lane, args.command, budget, info["created"] + AGE)
+    finally:
+        # Serialize the final sample with GC and job reuse. Once the child
+        # has exited, only the other lanes can keep this job leased.
+        registry = lock(ROOT, fcntl.LOCK_EX)
+        try:
+            marker.touch()
+            os.fchmod(lane_lease, 0o700)
+            os.close(lane_lease)
+            os.close(job_lease)
+            exhausted = collect(finished=lane)
+        finally:
+            os.close(registry)
+    if exhausted:
+        raise ValueError("scratch budget or filesystem reserve exhausted")
+    return result
+
+
+if __name__ == "__main__":
+    try:
+        os.umask(0o077)
+        limit = int(os.getenv("BUILD_TREE_LIMIT_MIB", "10240")) << 20
+        if limit <= 0:
+            raise ValueError("BUILD_TREE_LIMIT_MIB must be positive")
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, RecursionError) as error:
+        sys.exit(f"build-tree: {error}")
