@@ -27,8 +27,9 @@ libvirt and guest firmware. The archive lookup is restricted to exact
 matches for `NetworkManager-wifi`, `mt7xxx-firmware`, `gnutls-utils` and
 `gnutls-dane` when absent from active repositories. They follow the
 versions of NetworkManager, linux-firmware and GnuTLS already in Stable.
-If an addition would replace an installed RPM, the build stops. Neither
-host uses a DKMS or out-of-tree vendor module.
+If an addition would replace an installed RPM, the build stops. All
+kernel modules come from Fedora CoreOS. Strix does not build its own
+drivers or install DKMS.
 
 Build a fresh candidate using the newest available stable release, then
 test it before switching. Use this order for each required capability.

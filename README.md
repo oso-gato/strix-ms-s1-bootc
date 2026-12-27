@@ -33,6 +33,10 @@ on the previous installation. After installing this image, use these
 commands from a local console. See [Ethernet](STRIX.md#ethernet) and
 [Tailscale](STRIX.md#tailscale) before changing access.
 
+For copy buttons, save the [offline command card](Strix-Controls.html)
+and open the downloaded file in your browser. It copies a single command
+without connecting to Strix or collecting credentials.
+
 | Control | Inspect | Enable | Disable |
 |---|---|---|---|
 | Ethernet bonding | `sudo strix-network status` | `sudo strix-network on` | `sudo strix-network off` |

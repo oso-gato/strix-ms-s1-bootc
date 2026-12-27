@@ -4,7 +4,10 @@ import contextlib
 import copy
 import io
 import json
+import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -133,9 +136,59 @@ with tempfile.TemporaryDirectory() as scratch:
     assert "no carrier · speed unknown" in ordinary and "r8169" in ordinary
     port("eth0", speed=1000, rtl=False)
     assert "1000 Mb/s" in report(3, 2)
+    # Only the port probe goes to SSH. Run the actual remote command
+    # against the sysfs fixture and a synthetic lsblk, never a real host.
+    work = Path(scratch)
+    (work / "inspect-ports").write_text(source.replace('net="$1"', 'net=' + shlex.quote(str(net))))
+    (work / "lsblk").write_text(
+        '#!/bin/bash\nset -eu\n[[ "$*" == "-bJ -o ' + app.FIELDS + '" ]]\ncat "$FIXTURE/data"\n')
+    (work / "ssh").write_text(r'''#!/bin/bash
+set -eu
+[[ " $* " == *" StrictHostKeyChecking=yes "* && " $* " == *" ClearAllForwardings=yes "* ]]
+[[ ${!#} == "bash -se >&2 && exec lsblk -bJ -o "* && "$*" != *EXAMPLE* ]]
+[[ ${@: -2:1} == "core@lab" ]]
+bash -c "${!#}" 2>"$FIXTURE/net-report"
+''')
+    for name in ("ssh", "lsblk"):
+        (work / name).chmod(0o700)
+    with unittest.mock.patch.object(app.strix_usb, "HERE", work), \
+            unittest.mock.patch.dict(os.environ, PATH=str(work)+os.pathsep+os.environ["PATH"], FIXTURE=str(work)):
+        (work / "data").write_text(json.dumps(cfg))
+        assert json.loads(app.collect("core@lab")) == cfg
+        assert "2500 Mb/s" in (work / "net-report").read_text()
+        assert "LAB_" not in (work / "net-report").read_text()
+        for invalid in ("-Fbad", "core@-bad", "core@name\n", "host;echo", "bad host", "user:pass@lab"):
+            try:
+                app.collect(invalid)
+                raise AssertionError(invalid)
+            except ValueError as exc:
+                assert "alias" in str(exc)
+        (work / "data").write_bytes(b'X' * (app.LIMIT + 1))
+        try:
+            app.collect("core@lab")
+            raise AssertionError("Oversized disk report accepted")
+        except ValueError as exc:
+            assert "Oversized" in str(exc)
+        (work / "data").write_text(json.dumps(cfg))
+        (work / "inspect-ports").write_text('exit 1\n')
+        try:
+            app.collect("core@lab")
+            raise AssertionError("Failed Ethernet probe accepted")
+        except ValueError as exc:
+            assert "Ethernet report" in str(exc)
+    print("PASS one-connection hardware report, input bounds and SSH failure handling")
     for slot in (a, b):
         (slot / "master").symlink_to(net / "bond0", target_is_directory=True)
     assert report(3, 2).count("· bonded") == 2
     port("enp3s0", speed=10000)
     assert "10000 Mb/s" in report(4, 3)
 print("PASS Ethernet count, link speeds, bond membership, extra port and missing controller")
+
+# The offline copy buttons and terminal instructions must agree.
+readme = (folder.parent / "README.md").read_text()
+card = (folder.parent / "Strix-Controls.html").read_text()
+commands = re.findall(r"<code>(sudo strix-[^<]+)</code><button ", card)
+assert sorted(commands) == sorted(set(re.findall(r"`(sudo strix-(?:network|tailnet) [a-z ]+)`", readme)))
+assert len(commands) == card.count("<button ") == 8
+assert "default-src 'none'" in card and "connect-src 'none'" in card
+print("PASS offline Ethernet and Tailscale copy buttons match all eight commands")

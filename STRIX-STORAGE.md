@@ -10,11 +10,21 @@ the system disk.
 ## Check the running host
 
 Use the trusted SSH name for the **currently running** Strix installation
-from a Mac or Linux workstation. Leave the pipe intact. The disk inventory
-contains serials. The local reader matches them in memory to the private
-inventory and prints roles, sizes, mounts and free space when reported.
-No physical disk information is uploaded. To verify the inventory, it
-reads the same two GitHub records and public SSH keys as the USB tool.
+from a Mac or Linux workstation.
+
+```sh
+python3 -B coreos/inspect_strix.py --ssh core@STRIX_ADDRESS --inventory OWNER/REPOSITORY
+```
+
+The [workstation reader](coreos/inspect_strix.py) requires a known SSH host
+key. It sends only the [Ethernet probe](coreos/inspect-ports) and a fixed
+read-only `lsblk` command. It matches serials in memory to the private
+inventory and prints roles, sizes, mounts and available space. No disk
+information goes to GitHub. The only remote inventory reads are the same
+two GitHub records and public SSH keys as the USB tool uses.
+
+If the ports need separate review, check just the disks with the following
+pipeline. Keep the pipe intact because the raw disk report contains serials.
 
 ```sh
 ssh -T core@STRIX_ADDRESS 'lsblk -bJ -o NAME,PATH,SERIAL,TYPE,RM,RO,SIZE,LOG-SEC,PTTYPE,PARTN,PARTLABEL,FSTYPE,LABEL,UUID,START,MOUNTPOINTS,FSAVAIL' | python3 -B coreos/inspect_strix.py --inventory OWNER/REPOSITORY

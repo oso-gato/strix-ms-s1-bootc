@@ -21,22 +21,29 @@ Linux guests and Podman volumes. Physical Strix hardware remains unverified.
 
 ## Check the machine before resetting it
 
-Use your existing trusted SSH host name from a Mac or Linux workstation.
-These two checks are read-only. They are available before any release.
-On the current host the account name may differ from `core`.
+From your Mac or Linux workstation, use your existing trusted SSH alias
+or login. The current account name might differ from `core`. The Mac needs
+Python 3.9+, OpenSSH, curl and read access to the private inventory via
+GitHub CLI. Replace `OWNER/REPOSITORY` with that inventory's name.
+
+```sh
+python3 -B coreos/inspect_strix.py --ssh core@STRIX_ADDRESS --inventory OWNER/REPOSITORY
+```
+
+This reads port speeds, drivers, bond membership and mounted disk information
+through one SSH connection. It checks the registered SSDs and public keys
+locally. It requires a known SSH host key. No root access is required.
+See [disk inspection](STRIX-STORAGE.md#check-the-running-host) if it stops.
+For just the port report, use the following command.
 
 ```sh
 ssh -T core@STRIX_ADDRESS 'bash -s' < coreos/inspect-ports
-python3 -B coreos/strix_usb.py --inventory OWNER/REPOSITORY --check --reuse-data
 ```
 
-The first report shows the Ethernet interfaces Linux sees, driver,
-negotiated speed and bond membership. Test one cable in each socket in
-turn from a local console. Extra adapters are listed alongside onboard
-ports. Firmware-disabled hardware or a missing driver can hide a port.
-The second check reads the private inventory and public key list. It
-does not contact the machine. To check the actual mounted filesystems
-follow [the disk inspection steps](STRIX-STORAGE.md#check-the-running-host).
+Test a single cable in each socket in turn at the local console. The report
+includes extra adapters. Firmware-disabled devices or a missing driver can
+hide a port. To check just the private records without contacting Strix,
+use `python3 -B coreos/strix_usb.py --inventory OWNER/REPOSITORY --check --reuse-data`.
 
 ## One command on the Mac
 
@@ -227,8 +234,8 @@ The two rear RJ45 sockets are the only built-in wired ports. The
 identifies two Realtek RTL8127A controllers. Each can negotiate 1, 2.5, 5
 or 10 Gb/s with a compatible switch and cable. See the kernel's
 [RTL8127 support](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/net/ethernet/realtek/r8169_main.c#L6637-L6644).
-Both are independent by
-default. **Start with one cable and DHCP.** No LACP group is needed.
+Both ports work independently by default. **Start with one cable and DHCP.**
+A standard 1 or 2.5 GbE switch port works. Leave its LACP setting off.
 
 On this candidate, run `sudo strix-network status` for detected adapters,
 negotiated speeds, any active bond and the mode staged for next boot.
@@ -320,11 +327,13 @@ Cockpit Storage plugin, which manages host disks.
 **Guests with a virtual TPM** · Keep the original state under
 `/var/lib/libvirt/swtpm`, the matching domain UUID, UEFI variables and
 any keys used to encrypt the TPM state. Back up the guest's recovery
-keys separately. In the [nested lab](host-image/VALIDATION.md#strix-recovery-on-two-drives),
-UEFI Linux booted under KVM without a TPM and under software emulation
-with TPM 2.0. Both tested TPM interfaces stalled in firmware when
-combined with nested KVM. Test that combination on Strix before
-depending on it. Removing or replacing a TPM can lock out encrypted data.
+keys separately. Removing or replacing a TPM can lock out encrypted data.
+
+**What has been tested** · A [full Fedora guest disk](host-image/VALIDATION.md#virtual-machines)
+booted twice with nested KVM, UEFI, TPM 2.0, enforcing SELinux and DHCP on
+the private NAT network. Two other Linux VMs recovered their disks across
+host reinstalls. Check SVM in firmware before using KVM on Strix. A Windows
+guest or Secure Boot policy needs its own validation on the machine.
 
 ## Use the same Dev workflow on either machine
 

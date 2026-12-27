@@ -21,11 +21,15 @@ Dev checks that the evidence still applies, then acts on it.
 A requirement for host access does not always require root. If a specific
 privileged operation is essential, the host reviewer identifies it and
 requests the necessary approval or reports the blocker. Dev never needs
-the host's credentials. See the [tested failure and recovery](CHECKS.md).
+the host's credentials. See the [tested failure and recovery](host-image/VALIDATION.md#strix-recovery-on-two-drives).
+
+Fedora Dev v2 uses `fedora-vps` as the protocol name for its local host
+mailbox. On Strix, the request and reply stay on Strix. There is no
+network connection to Hostinger.
 
 ## One-time setup
 
-1. On either custom CoreOS host the guided sign-in initializes `main`
+1. On Strix, guided sign-in initializes `main`
    for management and `reviews` for validation. Resume with `host-setup`.
    Sign in separately inside [Fedora Dev](https://github.com/oso-gato/fedora-dev)
    with `./run.sh login --device-auth`.
@@ -36,7 +40,7 @@ the host's credentials. See the [tested failure and recovery](CHECKS.md).
    The four built-in checks work independently of model availability.
 3. Keep the Dev container available for delivery. Reopen a stopped one
    with its launcher. The host timer and check service run under the
-   bootstrap operator's lingering user manager.
+   operator's systemd user manager. It stays active after logout.
 
 ### Check the mailbox after a Strix reset
 

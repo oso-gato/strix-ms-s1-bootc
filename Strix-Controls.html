@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Strix · Network commands</title>
+<style>
+:root{--ink:#163331;--muted:#455e58;--paper:#f4f4ee;--sheet:#fff;--accent:#086a5d;--border:#d5ded6;--mono:ui-monospace,'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);font:16px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;color:var(--ink);-webkit-text-size-adjust:100%}
+main{max-width:1140px;margin:auto;padding:24px clamp(13px,3vw,36px) 38px}
+header,.between{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{margin:0 0 18px}
+.brand{font-size:22px;letter-spacing:.1em;font-weight:850;display:inline-flex;align-items:center;gap:13px}
+.mark{display:block;width:28px;height:23px;transform:skew(-23deg);background:linear-gradient(90deg,#167a6e 22%,transparent 22% 36%,#167a6e 36% 61%,transparent 61% 75%,#167a6e 75%);margin-left:5px}
+.ref,.index,figcaption{font:600 12px/1.4 var(--mono);letter-spacing:.055em;text-transform:uppercase}
+.ref{color:var(--muted)}
+h1,h2,h3,p,figure,ol{margin:0}
+h1{font-size:clamp(32px,4.5vw,51px);line-height:1.08;letter-spacing:-.045em;margin:8px 0 12px}
+h2{font-size:clamp(22px,2.5vw,27px);letter-spacing:-.028em;line-height:1.17}
+h3{font-size:19px;line-height:1.28;letter-spacing:-.016em}
+p{color:var(--muted)}
+.intro{background:#133f3c;color:white;padding:clamp(21px,3vw,34px);display:grid;grid-template-columns:1fr 234px;align-items:center;gap:20px;border-radius:17px}
+.intro .index{color:#a4e5cf}
+.intro p{color:#d9ede6;max-width:64ch}
+figure{background:#0e3432;border:1px solid #37625b;padding:14px 15px 13px;border-radius:12px}
+figure svg{width:100%;display:block;max-height:82px}
+figcaption{text-align:center;font-size:11px;color:#d5ebdf;margin-top:9px}
+.banner{margin:15px 2px 19px;font-size:15px}
+strong{color:var(--ink)}
+section{background:var(--sheet);border:1px solid var(--border);border-radius:16px;padding:clamp(16px,2.45vw,29px);margin-top:15px}
+.index{color:var(--accent)}
+h2 .index{display:inline-block;margin-right:10px;vertical-align:3px}
+.label{border-radius:6px;padding:4px 9px;background:#e2f1e9;color:#145e51;font:600 13px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif}
+.description{margin-top:10px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:26px;border-top:1px solid var(--border);padding-top:21px;margin-top:22px}
+.choice{display:flex;flex-direction:column;min-width:0;gap:8px}
+.choice p{flex:1;font-size:15px}
+.cmd{display:flex;gap:11px;align-items:center;justify-content:space-between;background:#f1f5f1;padding:7px 7px 7px 14px;border:1px solid #dbe6e0;border-radius:9px;min-width:0}
+.between .cmd{min-width:330px}
+code{font:500 .95em/1.45 var(--mono);color:var(--ink);overflow-wrap:anywhere}
+.cmd code{font-size:14px;font-weight:600;letter-spacing:-.02em;white-space:pre-wrap;min-width:0;-webkit-user-select:all;user-select:all;cursor:text}
+button{background:var(--accent);font:600 14px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;min-width:72px;min-height:42px;border:0;border-radius:6px;color:white;padding:0 10px;cursor:pointer;touch-action:manipulation}
+button:hover{background:#12453f}
+button:active{transform:translateY(1px)}
+button:focus-visible{outline:3px solid #bd6500;outline-offset:3px}
+button.done{background:#28423c}
+.note{border-left:3px solid #b16e1c;color:#664414;font-size:14px;padding:1px 0 1px 12px;margin-top:15px}
+footer{margin:18px 5px 0;font-size:14px;color:var(--muted)}
+footer p{margin:5px 0}
+#feedback{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);width:max-content;max-width:92vw;border-radius:10px;background:#173432;color:white;font-size:14px;padding:11px 16px;box-shadow:0 4px 24px #0129;text-align:center;overflow-wrap:anywhere}
+#feedback:empty{display:none}
+@media (max-width:920px){.cmd code{font-size:13px}.grid{gap:16px}.between .cmd{min-width:290px}}
+@media (max-width:795px){.grid{grid-template-columns:minmax(0,1fr);gap:22px}.intro{grid-template-columns:1fr 169px}.between .cmd{width:100%;min-width:0}.cmd code{font-size:14px}.cmd{padding:7px 7px 7px 12px}.choice p{flex:auto}}
+@media (max-width:620px){main{padding-top:17px}.intro{grid-template-columns:1fr;gap:17px}.intro p{font-size:15px}figure{display:flex;align-items:center;gap:10px;padding:10px}figure svg{max-width:124px}figcaption{margin-top:0;flex:1}header{gap:6px;margin-bottom:13px}.brand{font-size:20px}.ref{font-size:11px}p{font-size:15px}.cmd code{font-size:13px}.cmd{gap:7px}button{min-height:44px;min-width:62px;padding:0 8px}h2 .index{margin-right:7px}}
+@media (max-width:380px){.cmd{display:grid;grid-template-columns:1fr;justify-items:start}.cmd button{width:100%}.cmd code{font-size:12px}.between{gap:8px}.intro{padding:15px}.choice p{font-size:14px}}
+@media print{body{background:white;font-size:11pt}.cmd{border:0;padding:3px 0}.cmd button,#feedback{display:none}.intro{background:white;color:#152d2c;padding:0;display:block}.intro p,.intro .index{color:var(--ink)}figure{display:none}section{break-inside:avoid;margin-top:10px;padding:14px}.grid{grid-template-columns:1fr 1fr;margin-top:10px;padding-top:10px;gap:14px}.cmd code,.choice p{font-size:10pt}.between .cmd{width:auto;min-width:0}main{padding:0}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand"><span class="mark" aria-hidden="true"></span>STRIX</div><div class="ref">Minisforum MS-S1 MAX · CoreOS</div></header>
+<div class="intro">
+ <div>
+  <div class="index">Bare metal &nbsp; / &nbsp; Network commands</div>
+  <h1>Start with one cable</h1>
+  <p>Use either 10&nbsp;GbE socket on a regular switch with DHCP available. Both can negotiate 1, 2.5, 5 or 10&nbsp;Gb/s. There is no third built-in Ethernet socket.</p>
+ </div>
+ <figure>
+  <svg viewBox="0 0 206 80" role="img" aria-label="Diagram of the two independent RJ45 sockets">
+   <defs>
+    <g id="jack">
+     <rect width="92" height="72" x="1" y="3" rx="5" fill="#82aaa2"/>
+     <rect width="86" height="66" x="4" y="6" rx="3" fill="#193d3b"/>
+     <path d="M13 15H81V56H65V61H59V67H35V61H29V56H13Z" fill="#071d1d" stroke="#7c9c93" stroke-width="1.5"/>
+     <path d="M21 16v14m7-14v14m8-14v14m7-14v14m8-14v14m7-14v14m7-14v14m8-14v14" stroke-width="3" stroke="#edce89"/>
+     <path d="M10 65h13m48 0h13" stroke="#507d71" stroke-width="4"/>
+    </g>
+   </defs>
+   <use href="#jack" x="1"/><use href="#jack" x="111"/>
+  </svg>
+  <figcaption>2 × RJ45 &nbsp;·&nbsp; Either port</figcaption>
+ </figure>
+</div>
+<p class="banner"><strong>Use after installing the signed Strix release.</strong> This offline page copies one command at a time. It has no connection to the host. Check the current state in your terminal. The commands are for Strix only.</p>
+<noscript><p>Select the command text manually to copy it.</p></noscript>
+<section aria-labelledby="ethernet">
+ <div class="between"><h2 id="ethernet"><span class="index">01</span>Ethernet bonding</h2><div class="cmd"><code>sudo strix-network status</code><button type="button" hidden aria-label="Copy sudo strix-network status">Copy</button></div></div>
+ <p class="description"><strong>Bonding defaults to off.</strong> Work at the local console. Each change is staged for the next boot, leaving the current connection in place.</p>
+ <div class="grid">
+  <div class="choice">
+   <h3>Enable two-port LACP</h3>
+   <p>Run this command, put both switch ports in the same dynamic 802.3ad group, connect both cables and restart locally.</p>
+   <div class="cmd"><code>sudo strix-network on</code><button type="button" hidden aria-label="Copy sudo strix-network on">Copy</button></div>
+  </div>
+  <div class="choice">
+   <h3>Return to ordinary Ethernet</h3>
+   <p>Run this command and note the selected port. Remove the switch group, leave one cable on the named port and restart locally.</p>
+   <div class="cmd"><code>sudo strix-network off</code><button type="button" hidden aria-label="Copy sudo strix-network off">Copy</button></div>
+  </div>
+ </div>
+ <p class="note">Check status after restart. If your switch still has an old LACP group, use a standalone port for initial setup.</p>
+</section>
+<section aria-labelledby="tailnet">
+ <div class="between"><h2 id="tailnet"><span class="index">02</span>Tailscale</h2><div class="cmd"><code>sudo strix-tailnet status</code><button type="button" hidden aria-label="Copy sudo strix-tailnet status">Copy</button></div></div>
+ <p class="description">After enrollment, use your SSH key with <code>ssh core@TAILSCALE_IP</code>. The normal setup advertises no home subnet. Both options below are independent and default to off.</p>
+ <div class="grid">
+  <div class="choice">
+   <h3>Use Tailscale SSH</h3>
+   <p>First allow TCP 22 and the intended identity to sign in as <code>core</code> in the tailnet SSH policy. Keep a LAN session or local console open. This takes effect on the private address immediately.</p>
+   <div class="cmd"><code>sudo strix-tailnet ssh on</code><button type="button" hidden aria-label="Copy sudo strix-tailnet ssh on">Copy</button></div>
+   <div class="cmd"><code>sudo strix-tailnet ssh off</code><button type="button" hidden aria-label="Copy sudo strix-tailnet ssh off">Copy</button></div>
+  </div>
+  <div class="choice">
+   <h3>Offer an exit node</h3>
+   <p>After enabling, approve Strix in the Tailscale admin console, permit internet access and select it on each client. Disabling withdraws the offer. Restart to restore normal forwarding settings.</p>
+   <div class="cmd"><code>sudo strix-tailnet exit on</code><button type="button" hidden aria-label="Copy sudo strix-tailnet exit on">Copy</button></div>
+   <div class="cmd"><code>sudo strix-tailnet exit off</code><button type="button" hidden aria-label="Copy sudo strix-tailnet exit off">Copy</button></div>
+  </div>
+ </div>
+ <p class="note">Test a second SSH connection before disconnecting the first. Verify changed host keys locally. The <code>core</code> account has administrator access.</p>
+</section>
+<footer>
+ <p><strong>Recovery reminder</strong> &nbsp;The 2 TB SSD holds CoreOS. The four retained XFS volumes on the 4 TB SSD hold home, system containers, VMs and logs when installed with <code>--reuse-data</code>. A backup is still essential.</p>
+ <p>Scope &nbsp;·&nbsp; Strix CoreOS &nbsp;·&nbsp; Local commands only &nbsp;·&nbsp; No VPS configuration</p>
+</footer>
+</main>
+<div id="feedback" role="status" aria-live="polite"></div>
+<script>
+(() => {
+ const feedback = document.getElementById("feedback")
+ let clock
+ function show(msg) {
+   clearTimeout(clock)
+   feedback.textContent = msg
+   clock = setTimeout(() => {feedback.textContent = ""}, 3500)
+ }
+ for (const b of document.querySelectorAll("button")) {
+   const el = b.previousElementSibling
+   b.hidden = false
+   b.addEventListener("click", async () => {
+     const command = el.textContent
+     try {
+       if (!navigator.clipboard || !navigator.clipboard.writeText) throw Error()
+       await navigator.clipboard.writeText(command)
+     } catch {
+       const selection = window.getSelection()
+       const range = document.createRange()
+       range.selectNodeContents(el)
+       selection.removeAllRanges()
+       selection.addRange(range)
+       let copied = false
+       try {copied = document.execCommand("copy")} catch {}
+       if (!copied) {
+         show("Command selected. Use Copy on your device.")
+         return
+       }
+       selection.removeAllRanges()
+     }
+     b.textContent = "Copied"
+     b.classList.add("done")
+     show("Copied " + command)
+     setTimeout(() => {b.textContent="Copy"; b.classList.remove("done")}, 2600)
+   })
+ }
+})()
+</script>
+</body>
+</html>

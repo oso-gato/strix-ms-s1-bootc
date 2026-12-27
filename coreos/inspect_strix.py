@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read lsblk JSON over stdin on your Mac. Report only known roles and sizes."""
+"""Check the running Strix machine via SSH, or read lsblk JSON on stdin."""
 import argparse
 import json
 import re
@@ -8,6 +8,31 @@ import sys
 
 import strix_usb
 from plan import require
+
+LIMIT = 2**21
+FIELDS = "NAME,PATH,SERIAL,TYPE,RM,RO,SIZE,LOG-SEC,PTTYPE,PARTN,PARTLABEL,FSTYPE,LABEL,UUID,START,MOUNTPOINTS,FSAVAIL"
+
+
+def collect(host):
+    if host is None:
+        require(not sys.stdin.isatty(), "Supply --ssh or pipe the documented lsblk command to this tool.")
+        return sys.stdin.buffer.read(LIMIT + 1)
+    require(re.fullmatch(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}@)?[A-Za-z0-9][A-Za-z0-9_.-]{0,252}", host),
+            "Use an existing trusted SSH alias or user@hostname.")
+    # Send only the read-only port probe. Show its redacted report on
+    # stderr and keep the disk JSON entirely inside the local reader.
+    cmd = ["ssh", "-T", "-a", "-x", "-S", "none", "-o", "ClearAllForwardings=yes",
+           "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+           "-o", "PermitLocalCommand=no", "-o", "ConnectTimeout=15",
+           host, f"bash -se >&2 && exec lsblk -bJ -o {FIELDS}"]
+    with (strix_usb.HERE / "inspect-ports").open("rb") as script, \
+            subprocess.Popen(cmd, stdin=script, stdout=subprocess.PIPE) as process:
+        raw = process.stdout.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            process.kill()
+            raise ValueError("Oversized disk report.")
+        require(process.wait() == 0, "Check SSH access, the trusted host key and the Ethernet report.")
+        return raw
 
 
 def review(topology, ids):
@@ -72,10 +97,10 @@ def review(topology, ids):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", required=True, metavar="OWNER/REPOSITORY")
+    parser.add_argument("--ssh", metavar="USER@STRIX", help="Check ports and disks over one trusted SSH connection")
     args = parser.parse_args()
-    require(not sys.stdin.isatty(), "Pipe the documented read-only lsblk command to this tool.")
-    raw = sys.stdin.buffer.read(2**21 + 1)
-    require(0 < len(raw) <= 2**21, "Missing or oversized disk report.")
+    raw = collect(args.ssh)
+    require(0 < len(raw) <= LIMIT, "Missing or oversized disk report.")
     topology = json.loads(raw)
     args.record = args.public_key = None
     args.lacp = False
