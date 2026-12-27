@@ -130,6 +130,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
       - name: Verify Apple OpenSSH with two local Tailscale nodes
         env:
           RUNNER_KIND: ${{ runner.environment }}
